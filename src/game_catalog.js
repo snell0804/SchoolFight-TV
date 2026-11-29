@@ -76,8 +76,8 @@
         { ...act('ad_dashAttack', '衝刺重攻擊・海星倒掛流星踢 (Dash Heavy)', 'ad_dashAttack', 'assets/ad_dashAttack_sheet.webp', 15, 'on_attack', false), cols: 5, rows: 2, frames: 10 },
         { ...act('ad_tornadoKick', '特殊招式・海星旋風踢 (Tornado Kick)', 'ad_tornadoKick', 'assets/ad_tornadoKick_sheet.webp', 16, 'on_attack', false), cols: 5, rows: 2, frames: 10 },
         { ...act('ad_special', '必殺技・愛心星光波動砲 (Special)', 'ad_special', 'assets/ad_special_sheet.webp', 12, 'on_attack', false), cols: 5, rows: 2, frames: 10 },
-        act('ad_hurt', '受傷／受擊 (Hurt)', 'ad_hurt', 'assets/ad_idle_sheet.webp', 15, 'on_hurt', false),
-        act('ad_victory', '戰鬥勝利動作 (Victory)', 'ad_victory', 'assets/ad_idle_sheet.webp', 10, 'custom', true),
+        act('ad_hurt', '受傷硬直 (Hurt)', 'ad_hurt', 'assets/ad_hurt_sheet.webp', 15, 'on_hurt', false),
+        act('ad_victory', '戰鬥勝利動作 (Victory)', 'ad_victory', 'assets/ad_victory_sheet.webp', 10, 'custom', true),
       ],
     },
     {

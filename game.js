@@ -510,6 +510,8 @@
     { key: 'ad_dashAttack', file: 'assets/ad_dashAttack_sheet.webp', cols: 5, rows: 2, anchorX: 128, anchorY: 228 },
     { key: 'ad_tornadoKick', file: 'assets/ad_tornadoKick_sheet.webp', cols: 5, rows: 2, anchorX: 128, anchorY: 228 },
     { key: 'ad_special', file: 'assets/ad_special_sheet.webp', cols: 5, rows: 2, anchorX: 128, anchorY: 228 },
+    { key: 'ad_hurt', file: 'assets/ad_hurt_sheet.webp', cols: 5, rows: 2, anchorX: 128, anchorY: 228 },
+    { key: 'ad_victory', file: 'assets/ad_victory_sheet.webp', cols: 5, rows: 2, anchorX: 128, anchorY: 228 },
     // Hero 4: 班長小強 (10-Frame 5x2 256x256 Sprite Sheets — 100% Unique Moveset & Golden Textbook Judgment!)
     { key: 'boy_idle', file: 'assets/boy_idle_sheet.webp', cols: 5, rows: 2, anchorX: 128, anchorY: 228 },
     { key: 'boy_walk', file: 'assets/boy_walk_sheet.webp', cols: 5, rows: 2, anchorX: 128, anchorY: 228 },
