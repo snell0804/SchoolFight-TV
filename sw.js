@@ -3,7 +3,7 @@
  * - HTML / CSS / JS / cloud_manifest.json: Network-First (always pulls latest online update immediately)
  * - Sprite Assets (assets/*.webp, *.png): Stale-While-Revalidate (instant TV boot + automatic background update)
  */
-const CACHE_NAME = 'schoolfight-pwa-v3';
+const CACHE_NAME = 'schoolfight-pwa-v4';
 const CORE_SHELL = [
   './',
   './index.html',
@@ -37,7 +37,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   const isManifest = url.pathname.endsWith('cloud_manifest.json');
-  const isAsset = url.pathname.includes('/assets/') && !isManifest;
+  const isAsset =
+    url.pathname.includes('/assets/') &&
+    !url.pathname.includes('/editor-assets/') &&
+    !isManifest;
 
   if (isAsset) {
     // Stale-While-Revalidate: instant boot + silent background refresh so updated sprites always sync!

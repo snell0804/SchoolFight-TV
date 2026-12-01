@@ -18,9 +18,8 @@
         <span class="badge-res">呆呆伶 × 超級帆 · 三校大亂鬥</span>
       </div>
       <div class="toolbar">
-        <button id="btnGear" class="btn gear-btn" title="開啟齒輪設定區：檢視/微調各角色連幀動畫、按鍵綁定或新增動作上傳">⚙️ 動作與按鍵設定</button>
-        <a id="btnAssetEditor" href="./editor.html" class="btn gear-btn" style="text-decoration:none;display:inline-flex;align-items:center;" title="開啟獨立素材編輯器：管理角色動作、觸發條件式、背景與道具並建立 GitHub PR">🎨 素材編輯器</a>
-        <button id="btnExportAllTop" class="btn gear-btn" title="一鍵打包下載全部角色（主角＋BOSS＋所有怪物）的連續幀透明 PNG 精靈表與 JSON 設定檔 (.zip)">📦 一鍵匯出全部動畫</button>
+        <button id="btnGear" class="btn gear-btn" title="開啟鍵盤動作按鍵設定：單純綁定與調整攻擊、必殺技、衝刺與跳躍按鍵">⌨️ 動作按鍵設定</button>
+        <a id="btnAssetEditor" href="./editor.html" class="btn gear-btn" style="text-decoration:none;display:inline-flex;align-items:center;" title="開啟 SpriteForge 素材與動畫編輯器：角色連幀動畫、Sprite Sheet 排版切割、戰鬥參數、AI 生成與雲端覆寫">🎨 素材與動畫編輯器</a>
         <button id="btnGamepad" class="btn gamepad-btn" title="開啟遊戲手把按鍵對應設定與即時訊號測試">🎮 手把設定</button>
         <button id="btnBgm" class="btn active" title="切換復古街機背景音樂">🎵 BGM：開</button>
         <button id="btnSfx" class="btn active" title="切換戰鬥音效">🔊 音效：開</button>
@@ -163,75 +162,27 @@
       </div>
     </section>
 
-    <!-- ⚙️ Professional Character, Monster Parameter & Frame Animation Studio -->
-    <section id="gearStudio" class="gear-studio" aria-label="角色連幀動畫與怪物參數設定工作台">
+    <!-- ⌨️ Pure Keyboard Action Key-Binding Settings Panel -->
+    <section id="gearStudio" class="gear-studio" aria-label="鍵盤動作按鍵設定面板">
       <div class="studio-top">
         <div class="studio-title-wrap">
           <div class="studio-title-row">
-            <h2>⚙️ 角色連幀動畫 ＆ 怪物戰鬥參數工作台</h2>
-            <span id="studioSummaryBadge" class="studio-summary-badge">載入中...</span>
+            <h2>⌨️ 鍵盤動作按鍵設定</h2>
+            <span id="studioSummaryBadge" class="studio-summary-badge">全主角共用按鍵配置</span>
           </div>
-          <p>左側條列切換主角／BOSS／怪物（支援搜尋與分類篩選）；右側即時調整體型、HP、霸體與受擊硬直，並以專業條列管理 10～60+ 幀動畫與雲端覆寫。</p>
+          <p>點擊右側按鍵按鈕後，直接按下鍵盤任意鍵即可改綁（按 Esc 取消）。角色連幀動畫、Sprite Sheet 切割排版與怪物戰鬥參數已全部整合至「🎨 素材與動畫編輯器」。</p>
         </div>
         <div class="studio-actions">
-          <button id="btnToggleCloudBar" class="btn" title="展開／收合 GitHub Pages 雲端覆寫 Token 與 PNG 上傳規格說明">☁️ 雲端直連設定</button>
-          <button id="btnExportAllZip" class="btn gear-btn" title="一鍵將所有主角、BOSS 與怪物的連續動畫精靈表與參數設定打包成 ZIP 下載">📦 一鍵匯出全部動畫 (ZIP)</button>
-          <button id="btnResetConfig" class="btn" title="恢復所有角色參數、按鍵與 FPS 預設值">↺ 全部恢復預設</button>
-          <button id="btnCloseGear" class="btn">✕ 收合設定</button>
+          <a href="./editor.html" class="btn gear-btn" style="text-decoration:none;display:inline-flex;align-items:center;" title="前往 SpriteForge 素材與動畫編輯器設定動畫、Sprite Sheet 與戰鬥參數">🎨 前往素材與動畫編輯器</a>
+          <button id="btnResetConfig" class="btn" title="僅將鍵盤動作按鍵恢復為預設值（不會影響已設定的動畫精靈表與角色參數）">↺ 恢復預設按鍵</button>
+          <button id="btnCloseGear" class="btn">✕ 收合按鍵設定</button>
         </div>
       </div>
 
-      <div id="cloudSyncStudioBar" class="cloud-studio-bar"></div>
+      <div id="keyBindingsGrid" class="gp-bindings-grid"></div>
 
-      <div class="studio-workspace">
-        <!-- Left Sidebar: Searchable & Categorized Character Roster List -->
-        <aside class="studio-sidebar" aria-label="角色與怪物條列清單">
-          <div class="roster-search-box">
-            <input id="charSearchInput" type="search" placeholder="🔍 搜尋角色 / 怪物名稱或 ID..." autocomplete="off" />
-          </div>
-          <div id="charCategoryTabs" class="roster-cat-tabs"></div>
-          <div id="charTabs" class="char-tabs roster-list" role="listbox" aria-label="角色清單"></div>
-          <div class="roster-footer">
-            <button id="btnAddCustomChar" class="btn roster-add-btn">＋ 新增自訂角色槽位</button>
-          </div>
-        </aside>
-
-        <!-- Right Main Area: Combat Parameter Inspector + Tabular Action Animation List -->
-        <div class="studio-main">
-          <div id="combatParamsPanel" class="combat-params-panel"></div>
-
-          <div class="action-list-panel">
-            <div class="action-list-toolbar">
-              <div class="action-list-title">
-                <strong id="actionListHeading">🎞️ 連續幀動畫動作清單</strong>
-                <span class="action-list-hint">支援 10～60+ 幀自動切格去背・防切割縮放・雲端直連覆寫</span>
-              </div>
-              <div class="view-mode-switch">
-                <button id="btnViewList" class="mini-btn active" title="專業條列式檢視（推薦，適合大量角色與動作快速管理）">☰ 條列式</button>
-                <button id="btnViewGrid" class="mini-btn" title="卡片網格檢視">⊞ 卡片式</button>
-              </div>
-            </div>
-
-            <div id="actionTableHead" class="action-table-head">
-              <span class="col-act">動作名稱 ／ 觸發與按鍵綁定</span>
-              <span class="col-prev">即時動畫預覽 ＆ 逐幀控制</span>
-              <span class="col-grid">精靈表規格 (欄×列 / 幀數)</span>
-              <span class="col-fps">播放速度 (FPS)</span>
-              <span class="col-ops">狀態 ＆ 檔案／雲端操作</span>
-            </div>
-
-            <div id="spriteSlots" class="sprite-slots list-mode"></div>
-
-            <div class="add-action-bar">
-              <strong>＋ 新增自訂動作：</strong>
-              <input id="newActName" type="text" placeholder="動作名稱（例：迴旋踢）" size="18" />
-              <label>欄 <input id="newActCols" type="number" value="5" min="1" max="32" style="width:46px" /></label>
-              <label>列 <input id="newActRows" type="number" value="2" min="1" max="24" style="width:46px" /></label>
-              <label>FPS <input id="newActFps" type="number" value="14" min="4" max="60" style="width:52px" /></label>
-              <button id="btnAddAction" class="btn gear-btn">建立動作槽位</button>
-            </div>
-          </div>
-        </div>
+      <div class="gp-status-bar" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <span>🧭 <strong>固定方向與連招指令：</strong>移動 <code>WASD</code> / <code>方向鍵</code> · 奔跑 <code>連按兩次 ←← / →→</code> · 特殊昇龍／旋風技 <code>↑ + 重攻</code> · 衝刺招式 <code>奔跑中 + 輕攻 / 重攻</code> · 暫停 <code>P / Esc</code></span>
       </div>
     </section>
   </div>

@@ -1,21 +1,33 @@
-<!DOCTYPE html>
-<html lang="zh-Hant">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SchoolFight-TV 角色 / 素材編輯器</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-  <style>
-    [v-cloak] { display: none; }
-    .checker { background-image: conic-gradient(#e5e7eb 25%, #fff 0 50%, #e5e7eb 0 75%, #fff 0); background-size: 16px 16px; }
-    canvas.pixel { image-rendering: pixelated; }
-  </style>
-</head>
-<body class="bg-slate-100 text-slate-800">
-  <div id="app" v-cloak></div>
-  <script src="./src/condition_parser.js"></script>
-  <script src="./src/game_catalog.js"></script>
-  <script src="./editor.js"></script>
-</body>
+<!doctype html>
+<html lang="zh-Hant" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SpriteForge Studio — Star Fish 國小 大亂鬥 素材與動畫工作坊</title>
+    <meta
+      name="description"
+      content="Star Fish 國小 大亂鬥整合素材與動畫工作坊（SpriteForge Studio）：角色連幀動畫管理、戰鬥參數與霸體設定、AI 生成、智慧切割去背、單幀精確對齊與 GitHub 雲端覆寫。"
+    />
+    <meta property="og:title" content="SpriteForge Studio — Star Fish 國小 大亂鬥 素材與動畫工作坊" />
+    <meta
+      property="og:description"
+      content="整合遊戲角色動畫、怪物戰鬥參數、Sprite Sheet 排版對齊、AI 生成補幀與雲端同步。"
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+        <script src="./src/condition_parser.js"></script>
+    <script src="./src/game_catalog.js"></script>
+    <script type="module" crossorigin src="./editor-assets/index-jpBJuLPa.js"></script>
+    <link rel="stylesheet" crossorigin href="./editor-assets/index-DCnFAJKI.css">
+  </head>
+  <body class="bg-[#0F1115] text-[#E8ECF2] antialiased selection:bg-blue-500/30 selection:text-white overflow-hidden">
+    <div id="root"></div>
+  </body>
 </html>

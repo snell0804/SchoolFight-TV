@@ -1,1 +1,6 @@
 __pycache__/
+node_modules/
+studio-app/node_modules/
+studio-app/dist/
+studio-app/server.js
+.DS_Store

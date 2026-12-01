@@ -1,0 +1,6 @@
+{
+  "name": "SpriteForge Studio",
+  "description": "專業遊戲 Sprite Sheet 製作與 AI 生成工作坊：支援角色設定稿 AI 生成、自動切割去背、個別幀拖移對齊與縮放、幀順序調整、AI 智能擴展補幀、即時動畫預覽與 PNG/JSON 多引擎格式匯出。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,72 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #0F1115;
+    color: #E8ECF2;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Crisp studio transparency checkerboard */
+.bg-checkerboard {
+  background-color: #181B21;
+  background-image:
+    linear-gradient(45deg, #232833 25%, transparent 25%),
+    linear-gradient(-45deg, #232833 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #232833 75%),
+    linear-gradient(-45deg, transparent 75%, #232833 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.bg-checkerboard-sm {
+  background-color: #161920;
+  background-image:
+    linear-gradient(45deg, #212630 25%, transparent 25%),
+    linear-gradient(-45deg, #212630 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #212630 75%),
+    linear-gradient(-45deg, transparent 75%, #212630 75%);
+  background-size: 10px 10px;
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Subtle custom scrollbars for pro studio panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2C323F;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3F4759;
+}
+
+input[type="range"] {
+  accent-color: #3B82F6;
+}

@@ -1033,6 +1033,21 @@
       }
     },
 
+    resetKeybindsOnly() {
+      const defHeroActs = createDefaultHeroActions();
+      const defMap = new Map(defHeroActs.map((a) => [a.id, a.key]));
+      const hero = this.getHero();
+      if (hero && Array.isArray(hero.actions)) {
+        for (const act of hero.actions) {
+          if (act.rebindable && defMap.has(act.id)) {
+            act.key = defMap.get(act.id);
+          }
+        }
+      }
+      this.rebindingActionId = null;
+      this.save();
+    },
+
     resetDefaults() {
       this.characters = createDefaultCharacters();
       this.combatParams = {};
@@ -1493,9 +1508,9 @@
         } catch (_) {}
       }
 
-      // 4. Load custom character actions, backgrounds & items from cloud_manifest.json (IndexedDB cached)
+      // 4. Load custom character actions, backgrounds & items from assets/cloud_manifest.json (IndexedDB cached)
       if (window.CloudManifestLoader) {
-        await window.CloudManifestLoader.applyToGame(this);
+        await window.CloudManifestLoader.applyToGame(this, './assets/cloud_manifest.json');
       }
 
       this.buildPortrait();
@@ -2271,13 +2286,12 @@
     const tag = document.activeElement && document.activeElement.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
-    // Key Rebinding mode inside Gear Settings Studio!
+    // Key Rebinding mode inside Keyboard Key-Binding Panel!
     if (StudioState.rebindingActionId) {
       e.preventDefault();
       if (e.code !== 'Escape') {
-        const char = StudioState.getActiveChar();
-        const act = char.actions.find((a) => a.id === StudioState.rebindingActionId);
-        if (act) {
+        const act = StudioState.getAction(StudioState.rebindingActionId);
+        if (act && act.rebindable) {
           act.key = e.code;
           StudioState.save();
         }
@@ -9884,1283 +9898,137 @@
     }
   }
 
-  let studioScalePreviewState = { canvas: null, charId: null, sheetKey: null, frame: 0 };
-  let studioControlsWired = false;
-
-  function formatArmorBrief(cp) {
-    if (cp.superArmor === 'always') return '🛡金霸體';
-    if (cp.superArmor === 'hits') return `🛡${cp.armorHits}擊霸體`;
-    if (cp.superArmor === 'attack') return '🛡出招霸體';
-    return cp.flinchOnHit === false ? '✖免硬直' : '一般受擊';
-  }
-
-  function formatRosterSubline(ch) {
-    const cp = StudioState.getCombatParams(ch.id);
-    return `${cp.scale.toFixed(2)}x · HP ${cp.hp} · ${formatArmorBrief(cp)} · ${ch.actions.length}招`;
-  }
-
-  function cleanCharTitle(rawName) {
-    return String(rawName || '').replace(/（.*?）/g, '').trim() || rawName;
-  }
-
-  function getCharPrimarySheetKey(ch) {
-    if (!ch || !ch.actions || ch.actions.length === 0) return null;
-    for (const a of ch.actions) {
-      if (SpriteBank.sheets[a.sheetKey]) return a.sheetKey;
-      if (a.fallbackSheet && SpriteBank.sheets[a.fallbackSheet]) return a.fallbackSheet;
-    }
-    return null;
-  }
-
-  function isCharAnyModified(ch) {
-    if (StudioState.isCombatParamsModified(ch.id)) return true;
-    return ch.actions.some((a) => {
-      const sh = SpriteBank.sheets[a.sheetKey];
-      return (sh && sh.custom) || a.custom;
-    });
-  }
-
-  function renderRosterSidebar() {
-    const tabsEl = document.getElementById('charTabs');
-    const catEl = document.getElementById('charCategoryTabs');
-    const searchInput = document.getElementById('charSearchInput');
-    if (!tabsEl) return;
-
-    const prevScroll = tabsEl.scrollTop;
-    const allChars = StudioState.characters;
-    const counts = {
-      all: allChars.length,
-      hero: allChars.filter((c) => c.role === 'hero').length,
-      boss: allChars.filter((c) => c.role === 'boss').length,
-      monster: allChars.filter((c) => (c.role || 'monster') === 'monster' && c.builtinEnemy).length,
-      custom: allChars.filter((c) => c.role === 'custom' || (!c.builtinEnemy && c.role !== 'hero')).length,
-    };
-
-    if (catEl) {
-      catEl.innerHTML = '';
-      const cats = [
-        { id: 'all', label: `全部 (${counts.all})` },
-        { id: 'hero', label: `主角 (${counts.hero})` },
-        { id: 'boss', label: `BOSS (${counts.boss})` },
-        { id: 'monster', label: `怪物 (${counts.monster})` },
-      ];
-      if (counts.custom > 0 || StudioState.categoryFilter === 'custom') {
-        cats.push({ id: 'custom', label: `自訂 (${counts.custom})` });
-      }
-      for (const c of cats) {
-        const btn = document.createElement('button');
-        btn.className = `cat-pill ${StudioState.categoryFilter === c.id ? 'active' : ''}`;
-        btn.textContent = c.label;
-        btn.addEventListener('click', () => {
-          StudioState.categoryFilter = c.id;
-          renderRosterSidebar();
-        });
-        catEl.appendChild(btn);
-      }
-    }
-
-    if (searchInput && searchInput.value !== StudioState.searchQuery) {
-      searchInput.value = StudioState.searchQuery;
-    }
-
-    const q = (StudioState.searchQuery || '').trim().toLowerCase();
-    const filtered = allChars.filter((ch) => {
-      const chRole = ch.role || (ch.builtinEnemy ? 'monster' : 'custom');
-      if (StudioState.categoryFilter !== 'all' && chRole !== StudioState.categoryFilter) return false;
-      if (q) {
-        const hay = `${ch.name} ${ch.id} ${ch.enemyKey || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
-    tabsEl.innerHTML = '';
-    if (filtered.length === 0) {
-      const empty = document.createElement('div');
-      empty.style.cssText = 'padding:18px 10px;text-align:center;font-size:12px;color:#94a3b8;';
-      empty.textContent = '找不到符合條件的角色／怪物';
-      tabsEl.appendChild(empty);
-      return;
-    }
-
-    for (const ch of filtered) {
-      const chRole = ch.role || (ch.builtinEnemy ? 'monster' : 'custom');
-      const roleLabel = chRole === 'hero' ? '主角' : (chRole === 'boss' ? 'BOSS' : (chRole === 'monster' ? '怪物' : '自訂'));
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = `roster-row char-tab ${ch.id === StudioState.activeCharId ? 'active' : ''}`;
-      row.dataset.charId = ch.id;
-
-      const thumb = document.createElement('div');
-      thumb.className = 'roster-thumb';
-      const tCanvas = document.createElement('canvas');
-      tCanvas.width = 76;
-      tCanvas.height = 76;
-      const pKey = getCharPrimarySheetKey(ch);
-      if (pKey && SpriteBank.sheets[pKey]) {
-        const sh = SpriteBank.sheets[pKey];
-        const tctx = tCanvas.getContext('2d');
-        const enemyCfg = ch.enemyKey ? ENEMY_CONFIGS[ch.enemyKey] : null;
-        const vIdx = StudioState.previewVariants[ch.id] || 0;
-        const variant = (enemyCfg && enemyCfg.colorVariants && enemyCfg.colorVariants[vIdx]) || null;
-        SpriteBank.drawFrame(tctx, pKey, 0, 38, 69, 1, Math.min(0.32, 68 / Math.max(120, sh.cellH)), false, variant);
-      }
-      thumb.appendChild(tCanvas);
-
-      const info = document.createElement('div');
-      info.className = 'roster-info';
-      const nameLine = document.createElement('div');
-      nameLine.className = 'roster-name-line';
-      nameLine.innerHTML = `<span class="role-tag ${chRole}">${roleLabel}</span><span class="roster-name" title="${ch.name}">${cleanCharTitle(ch.name)}</span>`;
-
-      const subLine = document.createElement('div');
-      subLine.className = 'roster-sub';
-      subLine.id = `roster_sub_${ch.id}`;
-      subLine.textContent = formatRosterSubline(ch);
-
-      info.appendChild(nameLine);
-      info.appendChild(subLine);
-
-      const modIndicator = document.createElement('div');
-      if (isCharAnyModified(ch)) {
-        const dot = document.createElement('span');
-        dot.className = 'roster-mod-dot';
-        dot.title = '已自訂戰鬥參數或動畫精靈表';
-        modIndicator.appendChild(dot);
-      }
-
-      row.appendChild(thumb);
-      row.appendChild(info);
-      row.appendChild(modIndicator);
-
-      row.addEventListener('click', () => {
-        StudioState.activeCharId = ch.id;
-        StudioState.rebindingActionId = null;
-        renderGearStudio();
-      });
-      tabsEl.appendChild(row);
-    }
-
-    tabsEl.scrollTop = prevScroll;
-  }
-
-  function wireStaticStudioControls() {
-    if (studioControlsWired) return;
-    studioControlsWired = true;
-
-    const searchInput = document.getElementById('charSearchInput');
-    if (searchInput) {
-      searchInput.addEventListener('input', () => {
-        StudioState.searchQuery = searchInput.value;
-        renderRosterSidebar();
-      });
-    }
-
-    const btnAddChar = document.getElementById('btnAddCustomChar');
-    if (btnAddChar) {
-      btnAddChar.addEventListener('click', () => {
-        const idx = StudioState.characters.length + 1;
-        const id = `char_${Date.now()}`;
-        StudioState.characters.push({
-          id,
-          name: `👤 自訂角色 ${idx}`,
-          role: 'custom',
-          actions: [
-            { id: `${id}_idle`, label: '待機動畫 (Idle)', triggerDesc: '靜止循環', sheetKey: `${id}_idle`, fallbackSheet: null, fps: 8, cols: 5, rows: 2, key: null, altKeys: [], rebindable: false },
-            { id: `${id}_run`, label: '移動／跑步 (Run)', triggerDesc: '移動循環', sheetKey: `${id}_run`, fallbackSheet: null, fps: 14, cols: 5, rows: 2, key: null, altKeys: [], rebindable: false },
-            { id: `${id}_atk`, label: '攻擊動作 (Attack)', triggerDesc: '攻擊序列', sheetKey: `${id}_atk`, fallbackSheet: null, fps: 16, cols: 5, rows: 2, key: null, altKeys: [], rebindable: false },
-          ],
-        });
-        StudioState.categoryFilter = 'all';
-        StudioState.activeCharId = id;
-        StudioState.save();
-        renderGearStudio();
-      });
-    }
-
-    const btnViewList = document.getElementById('btnViewList');
-    const btnViewGrid = document.getElementById('btnViewGrid');
-    if (btnViewList) {
-      btnViewList.addEventListener('click', () => {
-        StudioState.viewMode = 'list';
-        StudioState.save();
-        renderGearStudio();
-      });
-    }
-    if (btnViewGrid) {
-      btnViewGrid.addEventListener('click', () => {
-        StudioState.viewMode = 'grid';
-        StudioState.save();
-        renderGearStudio();
-      });
-    }
-
-    const btnToggleCloud = document.getElementById('btnToggleCloudBar');
-    if (btnToggleCloud) {
-      btnToggleCloud.addEventListener('click', () => {
-        StudioState.specExpanded = !StudioState.specExpanded;
-        renderGearStudio();
-      });
-    }
-  }
-
-  function renderCombatParamsInspector(activeChar) {
-    const panel = document.getElementById('combatParamsPanel');
-    if (!panel || !activeChar) return;
-
-    const cp = StudioState.getCombatParams(activeChar.id);
-    const chRole = activeChar.role || (activeChar.builtinEnemy ? 'monster' : 'custom');
-    const roleText = chRole === 'hero' ? '主角參數' : (chRole === 'boss' ? 'BOSS 戰鬥參數' : '怪物戰鬥參數');
-    const enemyCfg = activeChar.enemyKey ? ENEMY_CONFIGS[activeChar.enemyKey] : null;
-    const variants = (enemyCfg && enemyCfg.colorVariants) || [];
-    const curVarIdx = StudioState.previewVariants[activeChar.id] || 0;
-
-    panel.innerHTML = `
-      <div class="params-header">
-        <div class="params-char-lead">
-          <div class="param-scale-stage" title="即時體型比例與霸體光環預覽（虛線為 1.0x 主角身高基準）">
-            <canvas id="paramScaleCanvas" width="216" height="172"></canvas>
-          </div>
-          <div class="params-title-block">
-            <h3>
-              <span class="role-tag ${chRole}">${roleText}</span>
-              <span>${activeChar.name}</span>
-              <code class="params-id-code">${activeChar.enemyKey || activeChar.id}</code>
-            </h3>
-            <div style="font-size:11.5px;color:#94a3b8;">
-              調整下方數值會<strong>立即套用至場上與新生成的角色／怪物</strong>，並自動儲存於本機（亦可一鍵覆寫至 GitHub 雲端）。
-            </div>
-            ${variants.length > 0 ? `<div id="paramVariantBar" class="variant-bar"><span>🎨 配色預覽：</span></div>` : ''}
-          </div>
-        </div>
-        <div class="params-header-btns">
-          ${activeChar.enemyKey ? `<button id="btnSpawnTestEnemy" class="mini-btn" style="border-color:rgba(74,222,128,0.6);color:#86efac;padding:5px 10px;" title="立即在上方遊戲畫面召喚一隻此怪物（套用目前最新體型/HP/霸體/硬直設定），直接出拳實測！">⚡ 場上召喚實測</button>` : ''}
-          <button id="btnSyncParamsCloud" class="mini-btn" style="border-color:rgba(56,189,248,0.6);color:#7dd3fc;padding:5px 10px;" title="將所有怪物戰鬥參數與 FPS 設定同步寫入 GitHub Pages 雲端">☁️ 同步參數至雲端</button>
-          <button id="btnResetCharParams" class="mini-btn" style="padding:5px 9px;" title="將此角色的戰鬥參數恢復為出廠預設值">↺ 重置此角參數</button>
-        </div>
-      </div>
-
-      <div class="params-grid">
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>📏 體型大小 (Scale)</span>
-            <span id="lblParamScale" class="param-val-badge">${cp.scale.toFixed(2)}x</span>
-          </div>
-          <div class="param-ctrl-row">
-            <input id="rngParamScale" type="range" min="0.40" max="3.00" step="0.02" value="${cp.scale}" />
-            <input id="numParamScale" class="param-num" type="number" min="0.35" max="3.50" step="0.05" value="${cp.scale.toFixed(2)}" />
-          </div>
-        </div>
-
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>❤️ 最大血量 (Max HP)</span>
-            <span id="lblParamHp" class="param-val-badge">HP ${cp.hp}</span>
-          </div>
-          <div class="param-ctrl-row">
-            <input id="rngParamHp" type="range" min="20" max="2000" step="5" value="${Math.min(2000, cp.hp)}" />
-            <input id="numParamHp" class="param-num" type="number" min="10" max="9999" step="5" value="${cp.hp}" />
-          </div>
-        </div>
-
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>🛡️ 霸體設定 (Super Armor)</span>
-            <span id="lblParamArmor" class="param-val-badge">${formatArmorBrief(cp)}</span>
-          </div>
-          <div class="param-ctrl-row">
-            <select id="selParamArmor" class="param-select" style="flex:1;">
-              <option value="none" ${cp.superArmor === 'none' ? 'selected' : ''}>無霸體（正常受擊反應）</option>
-              <option value="attack" ${cp.superArmor === 'attack' ? 'selected' : ''}>出招霸體（蓄力/攻擊中不中斷）</option>
-              <option value="hits" ${cp.superArmor === 'hits' ? 'selected' : ''}>護盾霸體（承受 N 擊才破防）</option>
-              <option value="always" ${cp.superArmor === 'always' ? 'selected' : ''}>全程金霸體（常駐免疫打斷）</option>
-            </select>
-            <input id="numParamArmorHits" class="param-num" type="number" min="1" max="30" step="1" value="${cp.armorHits}" title="護盾霸體可承受幾次攻擊才破防" style="width:46px;display:${cp.superArmor === 'hits' ? 'block' : 'none'};" />
-          </div>
-        </div>
-
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>⚡ 受攻擊是否硬直 (Flinch)</span>
-            <span id="lblParamFlinch" class="param-val-badge" style="color:${cp.flinchOnHit ? '#86efac' : '#fda4af'};">${cp.flinchOnHit ? '會硬直' : '不硬直'}</span>
-          </div>
-          <div class="flinch-toggle-group">
-            <button type="button" id="btnFlinchYes" class="flinch-btn on ${cp.flinchOnHit ? 'active' : ''}">✔ 受擊會硬直</button>
-            <button type="button" id="btnFlinchNo" class="flinch-btn off ${!cp.flinchOnHit ? 'active' : ''}">✖ 受擊不硬直</button>
-          </div>
-        </div>
-
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>🌪️ 擊退／浮空抗性</span>
-            <span id="lblParamKb" class="param-val-badge">${cp.knockbackMode === 'immune' ? '不動如山' : (cp.knockbackMode === 'resist' ? '抗浮空' : '正常浮空')}</span>
-          </div>
-          <div class="param-ctrl-row">
-            <select id="selParamKb" class="param-select">
-              <option value="normal" ${cp.knockbackMode === 'normal' ? 'selected' : ''}>正常（可擊退／升龍可打浮空）</option>
-              <option value="resist" ${cp.knockbackMode === 'resist' ? 'selected' : ''}>重裝抗浮空（僅微退・不打飛空中）</option>
-              <option value="immune" ${cp.knockbackMode === 'immune' ? 'selected' : ''}>不動如山（完全免疫擊退與浮空）</option>
-            </select>
-          </div>
-        </div>
-
-        ${activeChar.role === 'hero' ? `
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>💨 撞飛敵人／撞牆設定</span>
-            <span id="lblParamWallSlam" class="param-val-badge">${cp.wallSlamMode === 'all' ? '全攻擊撞飛' : (cp.wallSlamMode === 'heavy' ? '重擊撞飛' : (cp.wallSlamMode === 'dashLight' ? '衝刺輕攻撞飛' : '關閉'))}</span>
-          </div>
-          <div class="param-ctrl-row">
-            <select id="selParamWallSlam" class="param-select">
-              <option value="off" ${cp.wallSlamMode === 'off' ? 'selected' : ''}>關閉（一般擊退）</option>
-              <option value="dashLight" ${cp.wallSlamMode === 'dashLight' ? 'selected' : ''}>衝刺輕攻可將敵人打飛撞牆＋連鎖撞飛</option>
-              <option value="heavy" ${cp.wallSlamMode === 'heavy' ? 'selected' : ''}>重擊與衝刺皆可打飛撞牆＋連鎖撞飛</option>
-              <option value="all" ${cp.wallSlamMode === 'all' ? 'selected' : ''}>所有攻擊皆可打飛撞牆＋連鎖撞飛</option>
-            </select>
-          </div>
-        </div>` : ''}
-
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>⏱️ 受擊硬直時長倍率</span>
-            <span id="lblParamStun" class="param-val-badge">${cp.hitstunMult.toFixed(2)}x</span>
-          </div>
-          <div class="param-ctrl-row">
-            <input id="rngParamStun" type="range" min="0.25" max="2.20" step="0.05" value="${cp.hitstunMult}" />
-          </div>
-        </div>
-
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>👟 移動速度倍率</span>
-            <span id="lblParamSpd" class="param-val-badge">${cp.speedMult.toFixed(2)}x</span>
-          </div>
-          <div class="param-ctrl-row">
-            <input id="rngParamSpd" type="range" min="0.40" max="2.20" step="0.05" value="${cp.speedMult}" />
-          </div>
-        </div>
-
-        <div class="param-cell">
-          <div class="param-cell-top">
-            <span>⚔️ 攻擊傷害倍率</span>
-            <span id="lblParamDmg" class="param-val-badge">${cp.dmgMult.toFixed(2)}x</span>
-          </div>
-          <div class="param-ctrl-row">
-            <input id="rngParamDmg" type="range" min="0.40" max="2.50" step="0.05" value="${cp.dmgMult}" />
-          </div>
-        </div>
-      </div>
-    `;
-
-    // Wire color variant chips if present
-    if (variants.length > 0) {
-      const vBar = document.getElementById('paramVariantBar');
-      variants.forEach((v, idx) => {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = `variant-chip ${idx === curVarIdx ? 'active' : ''}`;
-        const swCol = v.rgb ? `rgb(${v.rgb[0]},${v.rgb[1]},${v.rgb[2]})` : '#fff';
-        chip.innerHTML = `<span class="variant-swatch" style="background:${swCol}"></span><span>${v.label}</span>`;
-        chip.addEventListener('click', () => {
-          StudioState.previewVariants[activeChar.id] = idx;
-          renderGearStudio();
-        });
-        vBar.appendChild(chip);
-      });
-    }
-
-    studioScalePreviewState = {
-      canvas: document.getElementById('paramScaleCanvas'),
-      charId: activeChar.id,
-      sheetKey: getCharPrimarySheetKey(activeChar),
-      frame: studioScalePreviewState.charId === activeChar.id ? studioScalePreviewState.frame : 0,
-    };
-
-    const refreshSidebarRowMeta = () => {
-      const subEl = document.getElementById(`roster_sub_${activeChar.id}`);
-      if (subEl) subEl.textContent = formatRosterSubline(activeChar);
-      const cur = StudioState.getCombatParams(activeChar.id);
-      const lblArmor = document.getElementById('lblParamArmor');
-      if (lblArmor) lblArmor.textContent = formatArmorBrief(cur);
-    };
-
-    // Scale controls
-    const rngScale = document.getElementById('rngParamScale');
-    const numScale = document.getElementById('numParamScale');
-    const lblScale = document.getElementById('lblParamScale');
-    const applyScale = (val) => {
-      const s = Math.max(0.35, Math.min(3.5, parseFloat(val) || 1.0));
-      StudioState.setCombatParams(activeChar.id, { scale: Math.round(s * 100) / 100 });
-      if (lblScale) lblScale.textContent = `${s.toFixed(2)}x`;
-      if (rngScale) rngScale.value = String(Math.min(3.0, s));
-      if (numScale) numScale.value = s.toFixed(2);
-      refreshSidebarRowMeta();
-    };
-    if (rngScale) rngScale.addEventListener('input', () => applyScale(rngScale.value));
-    if (numScale) numScale.addEventListener('change', () => applyScale(numScale.value));
-
-    // HP controls
-    const rngHp = document.getElementById('rngParamHp');
-    const numHp = document.getElementById('numParamHp');
-    const lblHp = document.getElementById('lblParamHp');
-    const applyHp = (val) => {
-      const h = Math.max(10, Math.min(9999, Math.round(parseFloat(val) || 100)));
-      StudioState.setCombatParams(activeChar.id, { hp: h });
-      if (lblHp) lblHp.textContent = `HP ${h}`;
-      if (rngHp) rngHp.value = String(Math.min(2000, h));
-      if (numHp) numHp.value = String(h);
-      refreshSidebarRowMeta();
-    };
-    if (rngHp) rngHp.addEventListener('input', () => applyHp(rngHp.value));
-    if (numHp) numHp.addEventListener('change', () => applyHp(numHp.value));
-
-    // Super Armor controls
-    const selArmor = document.getElementById('selParamArmor');
-    const numArmorHits = document.getElementById('numParamArmorHits');
-    if (selArmor) {
-      selArmor.addEventListener('change', () => {
-        const mode = selArmor.value;
-        StudioState.setCombatParams(activeChar.id, { superArmor: mode });
-        if (numArmorHits) numArmorHits.style.display = mode === 'hits' ? 'block' : 'none';
-        refreshSidebarRowMeta();
-      });
-    }
-    if (numArmorHits) {
-      numArmorHits.addEventListener('change', () => {
-        const hits = Math.max(1, Math.min(30, parseInt(numArmorHits.value, 10) || 3));
-        numArmorHits.value = String(hits);
-        StudioState.setCombatParams(activeChar.id, { armorHits: hits });
-        refreshSidebarRowMeta();
-      });
-    }
-
-    // Flinch on Hit segmented buttons
-    const btnFYes = document.getElementById('btnFlinchYes');
-    const btnFNo = document.getElementById('btnFlinchNo');
-    const lblFlinch = document.getElementById('lblParamFlinch');
-    const setFlinch = (flag) => {
-      StudioState.setCombatParams(activeChar.id, { flinchOnHit: flag });
-      if (btnFYes) btnFYes.classList.toggle('active', flag);
-      if (btnFNo) btnFNo.classList.toggle('active', !flag);
-      if (lblFlinch) {
-        lblFlinch.textContent = flag ? '會硬直' : '不硬直';
-        lblFlinch.style.color = flag ? '#86efac' : '#fda4af';
-      }
-      refreshSidebarRowMeta();
-    };
-    if (btnFYes) btnFYes.addEventListener('click', () => setFlinch(true));
-    if (btnFNo) btnFNo.addEventListener('click', () => setFlinch(false));
-
-    // Knockback Mode
-    const selKb = document.getElementById('selParamKb');
-    const lblKb = document.getElementById('lblParamKb');
-    if (selKb) {
-      selKb.addEventListener('change', () => {
-        const m = selKb.value;
-        StudioState.setCombatParams(activeChar.id, { knockbackMode: m });
-        if (lblKb) lblKb.textContent = m === 'immune' ? '不動如山' : (m === 'resist' ? '抗浮空' : '正常浮空');
-      });
-    }
-
-    // Wall-Slam / Bowling Knockback Mode
-    const selWs = document.getElementById('selParamWallSlam');
-    const lblWs = document.getElementById('lblParamWallSlam');
-    if (selWs) {
-      selWs.addEventListener('change', () => {
-        const m = selWs.value;
-        StudioState.setCombatParams(activeChar.id, { wallSlamMode: m });
-        if (lblWs) lblWs.textContent = m === 'all' ? '全攻擊撞飛' : (m === 'heavy' ? '重擊撞飛' : (m === 'dashLight' ? '衝刺輕攻撞飛' : '關閉'));
-      });
-    }
-
-    // Hitstun / Speed / Damage Multipliers
-    const bindSimpleRange = (id, lblId, key) => {
-      const r = document.getElementById(id);
-      const l = document.getElementById(lblId);
-      if (!r) return;
-      r.addEventListener('input', () => {
-        const v = Math.round(parseFloat(r.value) * 100) / 100;
-        StudioState.setCombatParams(activeChar.id, { [key]: v });
-        if (l) l.textContent = `${v.toFixed(2)}x`;
-      });
-    };
-    bindSimpleRange('rngParamStun', 'lblParamStun', 'hitstunMult');
-    bindSimpleRange('rngParamSpd', 'lblParamSpd', 'speedMult');
-    bindSimpleRange('rngParamDmg', 'lblParamDmg', 'dmgMult');
-
-    // Live Spawn Test Monster button!
-    const btnSpawn = document.getElementById('btnSpawnTestEnemy');
-    if (btnSpawn && activeChar.enemyKey) {
-      btnSpawn.addEventListener('click', () => {
-        if (game.state === 'title' || game.state === 'gameover' || game.state === 'victory') {
-          startNewGame(game.stageIndex || 0);
-        }
-        const p = game.player;
-        const spawnX = Math.min(game.camMaxX + CANVAS_W - 90, p.x + 215);
-        const vObj = variants[curVarIdx] || null;
-        const testMob = new Enemy(activeChar.enemyKey, spawnX, p.z, vObj ? { variantId: vObj.id } : null);
-        game.enemies.push(testMob);
-        game.lastHitEnemy = testMob;
-        game.lastHitTimer = 5.0;
-        const curP = StudioState.getCombatParams(activeChar.id);
-        addFloatText(testMob.x, testMob.z - 155 * curP.scale, `⚡ 實測召喚 (${curP.scale.toFixed(2)}x · HP ${curP.hp})`, '#4ade80', 19);
-        const statusMsg = document.getElementById('cloudSyncStatusMsg');
-        if (statusMsg) {
-          statusMsg.style.color = '#4ade80';
-          statusMsg.textContent = `⚡ 已於上方遊戲畫面召喚【${cleanCharTitle(activeChar.name)}】(${curP.scale.toFixed(2)}x / HP ${curP.hp} / ${formatArmorBrief(curP)})！`;
-        }
-        document.getElementById('gameCanvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
-    }
-
-    // Sync Combat Params to Cloud
-    const btnSyncCloud = document.getElementById('btnSyncParamsCloud');
-    if (btnSyncCloud) {
-      btnSyncCloud.addEventListener('click', async () => {
-        const statusMsg = document.getElementById('cloudSyncStatusMsg');
-        btnSyncCloud.disabled = true;
-        btnSyncCloud.textContent = '⏳ 同步中...';
-        try {
-          await CloudSyncManager.syncManifestOnly(`${cleanCharTitle(activeChar.name)} combat params`);
-          btnSyncCloud.textContent = '✅ 已同步雲端';
-          if (statusMsg) {
-            statusMsg.style.color = '#4ade80';
-            statusMsg.textContent = `✅ 已將怪物戰鬥參數與動作設定覆寫同步至雲端 cloud_manifest.json！`;
-          }
-        } catch (err) {
-          btnSyncCloud.textContent = '❌ 失敗';
-          if (statusMsg) {
-            statusMsg.style.color = '#f87171';
-            statusMsg.textContent = `❌ ${err.message}`;
-          }
-          document.getElementById('inpCloudToken')?.focus();
-        } finally {
-          setTimeout(() => {
-            btnSyncCloud.textContent = '☁️ 同步參數至雲端';
-            btnSyncCloud.disabled = false;
-          }, 2200);
-        }
-      });
-    }
-
-    // Reset Single Character Params
-    const btnResetChar = document.getElementById('btnResetCharParams');
-    if (btnResetChar) {
-      btnResetChar.addEventListener('click', () => {
-        StudioState.resetCombatParams(activeChar.id);
-        renderGearStudio();
-      });
-    }
-  }
+  const KEYBIND_ACTION_META = {
+    lightAttack: {
+      title: '👊 輕攻擊 (Light Attack)',
+      desc: '快速三連擊／跑步中按輕攻發動衝刺輕攻',
+    },
+    heavyAttack: {
+      title: '💥 重攻擊 (Heavy Attack)',
+      desc: '重擊掃蕩／跑步中按重攻發動衝刺重攻／↑+重攻發動昇龍旋風技',
+    },
+    special: {
+      title: '🌟 超必殺技 (Super Special)',
+      desc: '消耗能量發動全場大招（能量砲／百烈拳／星光波動砲／期末考大審判）',
+    },
+    dash: {
+      title: '💨 瞬間衝刺・閃身步 (Dash)',
+      desc: '高速殘影無敵閃身突進，可快速切入或閃避敵方攻擊',
+    },
+    jump: {
+      title: '🦘 跳躍 ／ 選單確認 (Jump)',
+      desc: '原地或移動跳躍（空中可追打浮空敵人）',
+    },
+  };
 
   function renderGearStudio() {
-    const container = document.getElementById('spriteSlots');
-    if (!container) return;
+    const grid = document.getElementById('keyBindingsGrid');
+    if (!grid) return;
+    grid.innerHTML = '';
 
-    wireStaticStudioControls();
+    const hero = StudioState.getHero();
+    const rebindableActions = (hero ? hero.actions : []).filter((a) => a.rebindable);
 
-    // Update Summary Badge
     const summaryBadge = document.getElementById('studioSummaryBadge');
     if (summaryBadge) {
-      const totalActions = StudioState.characters.reduce((s, c) => s + c.actions.length, 0);
-      const customSheets = Object.values(SpriteBank.sheets).filter((v) => v && v.custom).length;
-      const customParams = StudioState.characters.filter((c) => StudioState.isCombatParamsModified(c.id)).length;
-      summaryBadge.textContent = `${StudioState.characters.length} 角色 · ${totalActions} 組動作 · 已自訂 ${customSheets + customParams} 項`;
+      summaryBadge.textContent = `共 ${rebindableActions.length} 組動作按鍵 · 全主角自動套用`;
     }
 
-    // 0. Cloud Sync Bar + Expandable Upload Spec Drawer
-    const cloudBar = document.getElementById('cloudSyncStudioBar');
-    if (cloudBar) {
-      cloudBar.classList.toggle('collapsed', !StudioState.specExpanded);
-      cloudBar.innerHTML = `
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
-            <strong style="color:#38bdf8;">☁️ 雲端直連覆寫</strong>
-            <label style="display:inline-flex;align-items:center;gap:4px;">Repo
-              <input id="inpCloudRepo" type="text" value="${CloudSyncManager.repo}" style="width:168px;padding:3px 6px;border-radius:5px;background:#0f172a;color:#f8fafc;border:1px solid #334155;font-size:11px;font-family:monospace;" />
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:4px;">Token
-              <input id="inpCloudToken" type="password" placeholder="貼上 GitHub Token (ghp_... 僅存本機)" value="${CloudSyncManager.token}" style="width:198px;padding:3px 6px;border-radius:5px;background:#0f172a;color:#f8fafc;border:1px solid #334155;font-size:11px;font-family:monospace;" />
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="上傳任意尺寸 PNG 時自動偵測幾欄×幾列與有效總幀數（支援 10~60+ 幀）並自動去背與等比縮放！">
-              <input id="chkSmartAutoGrid" type="checkbox" ${CloudSyncManager.smartAutoGrid ? 'checked' : ''} />
-              <span style="color:#fde047;font-weight:700;">🤖 智能辨識格數・去背・防切割</span>
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="勾選後，每次上傳 PNG 完會自動同步覆寫至 GitHub 雲端">
-              <input id="chkCloudAuto" type="checkbox" ${CloudSyncManager.autoUpload ? 'checked' : ''} />
-              <span>上傳自動覆寫雲端</span>
-            </label>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <button type="button" id="btnToggleSpecInline" class="mini-btn">${StudioState.specExpanded ? '📐 收合規格 ▴' : '📐 20~30幀上傳規格 ▾'}</button>
-            <button type="button" id="btnPushAllCustomCloud" class="mini-btn" style="border-color:#38bdf8;color:#38bdf8;">☁️ 同步所有修改至雲端</button>
-            <span id="cloudSyncStatusMsg" style="font-size:11px;color:#94a3b8;">設定儲存於本機 IndexedDB，填 Token 可直接覆寫雲端</span>
-          </div>
-        </div>
-        <div class="cloud-spec-drawer" style="font-size:11px;color:#cbd5e1;line-height:1.45;border-top:1px dashed rgba(148,163,184,0.25);padding-top:6px;">
-          📐 <strong style="color:#f8fafc;">PNG 動畫上傳最佳規格（支援 10 ~ 60+ 幀，不限 10 幀！）：</strong>
-          推薦排列 <code style="color:#38bdf8;">5×2 (10幀)</code>、<code style="color:#38bdf8;">5×4 (20幀)</code>、<code style="color:#38bdf8;">5×6 或 6×5 (30幀)</code>；單格標準 <code style="color:#fde047;">300×264 px</code>（上傳任意 2K/4K 大圖皆可，系統會<strong>自動偵測角色高度並等比縮放進 300×264</strong>，大爆炸特效絕不爆框切割！）。生圖建議：<strong>純色深藍黑背景 (#0d1220) 或透明 PNG、角色統一朝右、格間留少許空隙、勿壓文字</strong>。怪物雙攻擊表：前半幀＝近戰A、後半幀＝遠程/特技B。
-        </div>
-      `;
-
-      const inpRepo = document.getElementById('inpCloudRepo');
-      const inpTok = document.getElementById('inpCloudToken');
-      const chkAutoGrid = document.getElementById('chkSmartAutoGrid');
-      const chkAutoUp = document.getElementById('chkCloudAuto');
-      const btnSpecIn = document.getElementById('btnToggleSpecInline');
-      const btnPushAll = document.getElementById('btnPushAllCustomCloud');
-      const statusMsg = document.getElementById('cloudSyncStatusMsg');
-
-      if (inpRepo) inpRepo.addEventListener('change', () => { CloudSyncManager.repo = inpRepo.value.trim() || 'snell0804/SchoolFight-TV'; CloudSyncManager.saveConfig(); });
-      if (inpTok) inpTok.addEventListener('change', () => { CloudSyncManager.token = inpTok.value.trim(); CloudSyncManager.saveConfig(); if (statusMsg) statusMsg.textContent = CloudSyncManager.token ? '✅ Token 已記住（本機儲存）' : '尚未填入 Token'; });
-      if (chkAutoGrid) chkAutoGrid.addEventListener('change', () => { CloudSyncManager.smartAutoGrid = chkAutoGrid.checked; CloudSyncManager.saveConfig(); });
-      if (chkAutoUp) chkAutoUp.addEventListener('change', () => { CloudSyncManager.autoUpload = chkAutoUp.checked; CloudSyncManager.saveConfig(); });
-      if (btnSpecIn) btnSpecIn.addEventListener('click', () => { StudioState.specExpanded = !StudioState.specExpanded; renderGearStudio(); });
-      if (btnPushAll) {
-        btnPushAll.addEventListener('click', async () => {
-          try {
-            const customKeys = Object.entries(SpriteBank.sheets).filter(([, v]) => v && v.custom).map(([k]) => k);
-            btnPushAll.disabled = true;
-            for (let i = 0; i < customKeys.length; i++) {
-              if (statusMsg) statusMsg.textContent = `⏳ 正在覆寫雲端 (${i + 1}/${customKeys.length}): ${customKeys[i]}...`;
-              await CloudSyncManager.uploadSheetToCloud(customKeys[i], 'batch');
-            }
-            await CloudSyncManager.syncManifestOnly('all combat params & action settings');
-            if (statusMsg) { statusMsg.style.color = '#4ade80'; statusMsg.textContent = `✅ 雲端覆寫完成！精靈表與怪物參數約 30~60 秒於 GitHub Pages 生效`; }
-          } catch (err) {
-            if (statusMsg) { statusMsg.style.color = '#f87171'; statusMsg.textContent = `❌ ${err.message}`; }
-            document.getElementById('inpCloudToken')?.focus();
-          } finally {
-            btnPushAll.disabled = false;
-          }
-        });
-      }
-    }
-
-    // 1. Render Left Searchable & Categorized Roster List
-    renderRosterSidebar();
-
-    // 2. Render Top Combat Parameters Inspector for Active Character
-    const activeChar = StudioState.getActiveChar();
-    renderCombatParamsInspector(activeChar);
-
-    // 3. View Mode Toggle State & Tabular Action List
-    const isListMode = StudioState.viewMode !== 'grid';
-    container.classList.toggle('list-mode', isListMode);
-    container.classList.toggle('grid-mode', !isListMode);
-    document.getElementById('btnViewList')?.classList.toggle('active', isListMode);
-    document.getElementById('btnViewGrid')?.classList.toggle('active', !isListMode);
-    document.getElementById('actionTableHead')?.classList.toggle('hidden', !isListMode);
-
-    const listHeading = document.getElementById('actionListHeading');
-    if (listHeading) {
-      listHeading.textContent = `🎞️ ${cleanCharTitle(activeChar.name)} — 連續幀動畫清單（共 ${activeChar.actions.length} 組）`;
-    }
-
-    container.innerHTML = '';
-    studioPreviewItems.length = 0;
-
-    const isEnemyChar = !!activeChar.builtinEnemy;
-    const isBossChar = activeChar.role === 'boss';
-    const enemyCfg = activeChar.enemyKey ? ENEMY_CONFIGS[activeChar.enemyKey] : null;
-    const activeVariant = (enemyCfg && enemyCfg.colorVariants && enemyCfg.colorVariants[StudioState.previewVariants[activeChar.id] || 0]) || null;
-
-    activeChar.actions.forEach((act, idx) => {
-      const ownSheet = SpriteBank.sheets[act.sheetKey];
-      const fallbackSheet = act.fallbackSheet ? SpriteBank.sheets[act.fallbackSheet] : null;
-      const effectiveSheetKey = ownSheet ? act.sheetKey : (fallbackSheet ? act.fallbackSheet : null);
-      const effectiveSheet = ownSheet || fallbackSheet;
-
-      if (!StudioState.previewStates[act.id]) {
-        StudioState.previewStates[act.id] = { playing: true, frame: 0 };
-      }
-      const pState = StudioState.previewStates[act.id];
-
+    for (const act of rebindableActions) {
       const card = document.createElement('div');
-      card.className = `slot-card ${ownSheet ? (ownSheet.custom ? 'loaded custom-loaded' : 'loaded') : ''}`;
-      card.id = `slot_card_${act.id}`;
+      card.className = 'gp-bind-card';
 
-      // Column 1: Action Index + Name + Trigger + Keybind
-      const colAct = document.createElement('div');
-      colAct.className = 'row-col-act';
-
-      const head = document.createElement('div');
-      head.className = 'slot-head';
-      head.innerHTML = `<span class="act-idx-badge">#${String(idx + 1).padStart(2, '0')}</span><span>${act.label}</span>`;
-
-      const sub = document.createElement('div');
-      sub.className = 'slot-sub';
-      sub.textContent = act.triggerDesc || '';
-
-      const trigLine = document.createElement('div');
-      trigLine.className = 'act-trigger-line';
-      if (act.rebindable) {
-        const isListening = StudioState.rebindingActionId === act.id;
-        const keyBtn = document.createElement('button');
-        keyBtn.className = `keybind-btn ${isListening ? 'listening' : ''}`;
-        keyBtn.textContent = isListening ? '請按下新按鍵...' : `⌨ 按鍵：${formatKeyCode(act.key)}`;
-        keyBtn.title = '點擊後按下鍵盤任意鍵即可修改此動作按鍵';
-        keyBtn.addEventListener('click', () => {
-          StudioState.rebindingActionId = isListening ? null : act.id;
-          renderGearStudio();
-        });
-        trigLine.appendChild(keyBtn);
-      } else {
-        const tag = document.createElement('span');
-        tag.style.cssText = 'font-size:10.5px;color:#7dd3fc;opacity:0.9;';
-        const lightKey = formatKeyCode(StudioState.getAction('lightAttack')?.key);
-        const heavyKey = formatKeyCode(StudioState.getAction('heavyAttack')?.key);
-        const dashKey = formatKeyCode(StudioState.getAction('dash')?.key);
-        const spKey = formatKeyCode(StudioState.getAction('special')?.key);
-        tag.textContent = (act.id === 'dashLightAttack' || act.id === 'rp_dashLightAttack')
-          ? `觸發：跑步 + ${lightKey}`
-          : ((act.id === 'dashAttack' || act.id === 'rp_dashAttack')
-            ? `觸發：跑步 + ${heavyKey}`
-            : (act.id === 'rp_attack'
-              ? `觸發：${heavyKey}（升龍拳）`
-              : (act.id === 'rp_lightAttack'
-                ? `觸發：${lightKey}（輕攻）`
-                : (act.id === 'rp_dash'
-                  ? `觸發：${dashKey}（閃身步）`
-                  : (act.id === 'rp_special'
-                    ? `觸發：${spKey}（必殺技）`
-                    : (act.id === 'tornadoKick' || act.id === 'rp_tornadoKick'
-                      ? `觸發：↑ + ${heavyKey}`
-                      : (act.id === 'victory' || act.id === 'rp_victory'
-                        ? '觸發：勝利結算'
-                        : (act.id === 'run' || act.id === 'rp_run'
-                          ? '觸發：連按 AA / DD'
-                          : (act.id === 'walk' || act.id === 'rp_walk' ? '觸發：WASD / 方向鍵' : '觸發：AI / 狀態自動')))))))));
-        trigLine.appendChild(tag);
-      }
-      colAct.appendChild(head);
-      colAct.appendChild(sub);
-      colAct.appendChild(trigLine);
-
-      // Column 2: Live Checkerboard Preview + Frame Controls
-      const colPrev = document.createElement('div');
-      colPrev.className = 'row-col-prev';
-
-      const prevWrap = document.createElement('div');
-      prevWrap.className = 'slot-preview';
-      const pCanvas = document.createElement('canvas');
-      pCanvas.width = 300;
-      pCanvas.height = 264;
-      prevWrap.appendChild(pCanvas);
-
-      const prevSide = document.createElement('div');
-      prevSide.className = 'prev-side-ctrl';
-      const frameBadge = document.createElement('span');
-      frameBadge.className = 'frame-badge';
-      frameBadge.textContent = effectiveSheet ? `F 1/${effectiveSheet.frameCount}` : '0 / 0';
-
-      const stepGroup = document.createElement('div');
-      stepGroup.style.cssText = 'display:flex;gap:3px;';
-
-      const btnPlay = document.createElement('button');
-      btnPlay.className = 'mini-btn';
-      btnPlay.textContent = pState.playing ? '⏸' : '▶';
-      btnPlay.title = '播放 / 暫停預覽';
-      btnPlay.addEventListener('click', () => {
-        pState.playing = !pState.playing;
-        btnPlay.textContent = pState.playing ? '⏸' : '▶';
-      });
-
-      const btnPrev = document.createElement('button');
-      btnPrev.className = 'mini-btn';
-      btnPrev.textContent = '◀';
-      btnPrev.title = '上一幀';
-      btnPrev.addEventListener('click', () => {
-        pState.playing = false;
-        btnPlay.textContent = '▶';
-        const fc = effectiveSheet ? effectiveSheet.frameCount : 10;
-        pState.frame = (Math.floor(pState.frame) - 1 + fc) % fc;
-      });
-
-      const btnNext = document.createElement('button');
-      btnNext.className = 'mini-btn';
-      btnNext.textContent = '▶';
-      btnNext.title = '下一幀';
-      btnNext.addEventListener('click', () => {
-        pState.playing = false;
-        btnPlay.textContent = '▶';
-        const fc = effectiveSheet ? effectiveSheet.frameCount : 10;
-        pState.frame = (Math.floor(pState.frame) + 1) % fc;
-      });
-
-      stepGroup.appendChild(btnPlay);
-      stepGroup.appendChild(btnPrev);
-      stepGroup.appendChild(btnNext);
-      prevSide.appendChild(frameBadge);
-      prevSide.appendChild(stepGroup);
-
-      colPrev.appendChild(prevWrap);
-      colPrev.appendChild(prevSide);
-
-      studioPreviewItems.push({
-        act,
-        sheetKey: effectiveSheetKey,
-        canvas: pCanvas,
-        badge: frameBadge,
-        pState,
-        variant: activeVariant,
-      });
-
-      // Column 3: Grid Spec (Cols × Rows + FrameCount)
-      const colGrid = document.createElement('div');
-      colGrid.className = 'row-col-grid';
-      const gridWrapTop = document.createElement('div');
-      gridWrapTop.className = 'grid-inputs';
-      const inCols = document.createElement('input');
-      inCols.type = 'number';
-      inCols.min = '1';
-      inCols.max = '32';
-      inCols.value = String(ownSheet ? ownSheet.cols : (effectiveSheet ? effectiveSheet.cols : (act.cols || 5)));
-      inCols.title = '欄數 (Cols)';
-      const inRows = document.createElement('input');
-      inRows.type = 'number';
-      inRows.min = '1';
-      inRows.max = '24';
-      inRows.value = String(ownSheet ? ownSheet.rows : (effectiveSheet ? effectiveSheet.rows : (act.rows || 2)));
-      inRows.title = '列數 (Rows)';
-
-      const gridWrapBot = document.createElement('div');
-      gridWrapBot.className = 'grid-inputs';
-      const inFrames = document.createElement('input');
-      inFrames.type = 'number';
-      inFrames.min = '1';
-      inFrames.max = '512';
-      const curFc = ownSheet ? ownSheet.frameCount : (effectiveSheet ? effectiveSheet.frameCount : (act.frameCount || (act.cols || 5) * (act.rows || 2)));
-      inFrames.value = String(curFc);
-      inFrames.title = '有效總幀數（支援 10 ~ 60+ 幀連續動畫）';
-      inFrames.style.width = '46px';
-
-      gridWrapTop.appendChild(document.createTextNode('欄'));
-      gridWrapTop.appendChild(inCols);
-      gridWrapTop.appendChild(document.createTextNode('× 列'));
-      gridWrapTop.appendChild(inRows);
-      gridWrapBot.appendChild(document.createTextNode('總幀數'));
-      gridWrapBot.appendChild(inFrames);
-      gridWrapBot.appendChild(document.createTextNode('幀'));
-      colGrid.appendChild(gridWrapTop);
-      colGrid.appendChild(gridWrapBot);
-
-      // Column 4: Playback Speed (FPS)
-      const colFps = document.createElement('div');
-      colFps.className = 'row-col-fps';
-      const fpsLabel = document.createElement('span');
-      fpsLabel.style.cssText = 'font-family:monospace;font-weight:700;color:#f8fafc;';
-      fpsLabel.textContent = `${act.fps} FPS`;
-      const fpsRange = document.createElement('input');
-      fpsRange.type = 'range';
-      fpsRange.min = '4';
-      fpsRange.max = '60';
-      fpsRange.step = '0.5';
-      fpsRange.value = String(act.fps);
-      fpsRange.addEventListener('input', () => {
-        act.fps = parseFloat(fpsRange.value);
-        fpsLabel.textContent = `${act.fps} FPS`;
-        StudioState.save();
-      });
-      colFps.appendChild(fpsLabel);
-      colFps.appendChild(fpsRange);
-
-      // Column 5: Status Badge + Upload / Cloud / Export / Revert Buttons
-      const colOps = document.createElement('div');
-      colOps.className = 'row-col-ops';
-
-      const statusClass = ownSheet ? 'ready' : (fallbackSheet ? 'fallback' : 'empty');
-      const statusText = ownSheet
-        ? `${ownSheet.custom ? '✨自訂 ' : '已載入 '}${ownSheet.cols}×${ownSheet.rows} (${ownSheet.frameCount}幀)`
-        : (fallbackSheet ? '沿用備用表（可獨立上傳）' : '尚未上傳');
-      const statusBadge = document.createElement('span');
-      statusBadge.className = `slot-status ${statusClass}`;
-      statusBadge.textContent = statusText;
-
-      let userEditedGrid = false;
-      const syncGridLive = async (autoMatchTotal = false) => {
-        userEditedGrid = true;
-        const cVal = Math.max(1, Math.min(32, parseInt(inCols.value, 10) || 5));
-        const rVal = Math.max(1, Math.min(24, parseInt(inRows.value, 10) || 2));
-        const maxF = cVal * rVal;
-        const fVal = autoMatchTotal ? maxF : Math.max(1, Math.min(maxF, parseInt(inFrames.value, 10) || maxF));
-        inCols.value = String(cVal);
-        inRows.value = String(rVal);
-        inFrames.value = String(fVal);
-        act.cols = cVal;
-        act.rows = rVal;
-        act.frameCount = fVal;
-        const sh = SpriteBank.sheets[act.sheetKey];
-        if (sh && sh._rawImg) {
-          // Re-slice from original uploaded PNG with the user's exact cols × rows!
-          const rawImg = sh._rawImg;
-          const procOpts = sh._procOpts || { isEnemy: isEnemyChar, isBoss: isBossChar };
-          const reprocessed = SpriteBank.processUploadedSheet(rawImg, cVal, rVal, fVal, {
-            isEnemy: procOpts.isEnemy,
-            isBoss: procOpts.isBoss,
-            autoDetect: false,
-          });
-          reprocessed._rawImg = rawImg;
-          reprocessed._procOpts = procOpts;
-          SpriteBank.sheets[act.sheetKey] = reprocessed;
-          SpriteBank.tintedCache = {};
-          statusBadge.textContent = `✨自訂 ${reprocessed.cols}×${reprocessed.rows} (${reprocessed.frameCount}幀)`;
-          if (act.sheetKey === 'idle' || act.sheetKey === 'rp_idle') SpriteBank.buildPortrait();
-          const cleanDataUrl = SpriteBank.exportSheetToDataUrl(reprocessed);
-          CustomSpriteDB.putSheet(act.sheetKey, {
-            dataUrl: cleanDataUrl,
-            cols: reprocessed.cols,
-            rows: reprocessed.rows,
-            frameCount: reprocessed.frameCount,
-            anchorX: reprocessed.anchorX,
-            anchorY: reprocessed.anchorY,
-          }).catch(() => {});
-        } else if (sh && sh.img) {
-          const oldCellW = sh.cellW || 300;
-          const oldCellH = sh.cellH || 264;
-          sh.cols = cVal;
-          sh.rows = rVal;
-          sh.cellW = sh.img.width / cVal;
-          sh.cellH = sh.img.height / rVal;
-          sh.anchorX = sh.cellW * ((sh.anchorX || oldCellW * 0.5) / oldCellW);
-          sh.anchorY = sh.cellH * ((sh.anchorY || oldCellH * 0.9) / oldCellH);
-          sh.frameCount = fVal;
-          SpriteBank.tintedCache = {};
-          statusBadge.textContent = `${sh.custom ? '✨自訂 ' : '已載入 '}${cVal}×${rVal} (${fVal}幀)`;
-        }
-        StudioState.save();
+      const metaInfo = KEYBIND_ACTION_META[act.id] || {
+        title: `⚡ ${act.label}`,
+        desc: act.triggerDesc || '自訂動作按鍵',
       };
-      inCols.addEventListener('change', () => syncGridLive(true));
-      inRows.addEventListener('change', () => syncGridLive(true));
-      inFrames.addEventListener('change', () => syncGridLive(false));
 
-      const opsBtns = document.createElement('div');
-      opsBtns.className = 'ops-btn-group';
+      const altText =
+        Array.isArray(act.altKeys) && act.altKeys.length > 0
+          ? `（備用鍵：${act.altKeys.map(formatKeyCode).join(' / ')}）`
+          : '';
 
-      const triggerDownload = (href, filename) => {
-        const a = document.createElement('a');
-        a.href = href;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      };
-      const safeBase = `${activeChar.id}_${act.id}`;
+      const meta = document.createElement('div');
+      meta.className = 'gp-bind-meta';
+      meta.innerHTML = `<span class="gp-bind-title">${metaInfo.title}</span><span class="gp-bind-desc">${metaInfo.desc}${altText}</span>`;
 
-      const uploadLabel = document.createElement('label');
-      uploadLabel.className = 'upload-label';
-      uploadLabel.textContent = '📤 上傳PNG';
-      uploadLabel.title = '上傳 PNG / WebP / JPG 精靈表（自動智能辨識 10~60+ 幀、去背、防切割縮放並永久保存本機）';
-      const fileInput = document.createElement('input');
-      fileInput.type = 'file';
-      fileInput.accept = 'image/png,image/webp,image/jpeg,.json,application/json';
-      fileInput.addEventListener('change', (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        const isJson = file.name.toLowerCase().endsWith('.json') || file.type === 'application/json';
-        const reader = new FileReader();
-        if (isJson) {
-          reader.onload = () => {
-            try {
-              const pkg = JSON.parse(String(reader.result || '{}'));
-              if (!pkg.imageDataUrl) return;
-              const img = new Image();
-              img.onload = async () => {
-                const cVal = Math.max(1, Math.min(32, parseInt(pkg.cols, 10) || 5));
-                const rVal = Math.max(1, Math.min(24, parseInt(pkg.rows, 10) || 2));
-                const fVal = Math.max(1, Math.min(cVal * rVal, parseInt(pkg.frameCount, 10) || (cVal * rVal)));
-                const built = SpriteBank.createExactSheet(
-                  img, cVal, rVal, fVal,
-                  typeof pkg.anchorX === 'number' ? pkg.anchorX : (isEnemyChar ? 150 : 136),
-                  typeof pkg.anchorY === 'number' ? pkg.anchorY : (isEnemyChar && !isBossChar ? 236 : 242)
-                );
-                SpriteBank.sheets[act.sheetKey] = built;
-                SpriteBank.tintedCache = {};
-                act.cols = cVal;
-                act.rows = rVal;
-                act.frameCount = fVal;
-                if (typeof pkg.fps === 'number' && pkg.fps >= 4 && pkg.fps <= 60) act.fps = pkg.fps;
-                if (act.sheetKey === 'idle' || act.sheetKey === 'rp_idle') SpriteBank.buildPortrait();
-                StudioState.save();
-                await CustomSpriteDB.putSheet(act.sheetKey, {
-                  dataUrl: pkg.imageDataUrl,
-                  cols: cVal,
-                  rows: rVal,
-                  frameCount: fVal,
-                  anchorX: built.anchorX,
-                  anchorY: built.anchorY,
-                });
-                renderGearStudio();
-              };
-              img.src = pkg.imageDataUrl;
-            } catch (err) {
-              console.warn('Invalid animation JSON file:', err);
-            }
-          };
-          reader.readAsText(file);
-        } else {
-          reader.onload = () => {
-            const cVal = Math.max(1, Math.min(32, parseInt(inCols.value, 10) || 5));
-            const rVal = Math.max(1, Math.min(24, parseInt(inRows.value, 10) || 2));
-            const maxF = cVal * rVal;
-            const fVal = Math.max(1, Math.min(maxF, parseInt(inFrames.value, 10) || maxF));
-            const img = new Image();
-            img.onload = async () => {
-              // If the user explicitly edited cols/rows before uploading, strictly honor their grid!
-              const useAuto = CloudSyncManager.smartAutoGrid && !userEditedGrid;
-              const procOpts = { isEnemy: isEnemyChar, isBoss: isBossChar };
-              const processed = SpriteBank.processUploadedSheet(img, cVal, rVal, fVal, {
-                ...procOpts,
-                autoDetect: useAuto,
-              });
-              processed._rawImg = img;
-              processed._procOpts = procOpts;
-              SpriteBank.sheets[act.sheetKey] = processed;
-              SpriteBank.tintedCache = {};
-              act.cols = processed.cols;
-              act.rows = processed.rows;
-              act.frameCount = processed.frameCount;
-              if (act.sheetKey === 'idle' || act.sheetKey === 'rp_idle') SpriteBank.buildPortrait();
-              StudioState.save();
-
-              const cleanDataUrl = SpriteBank.exportSheetToDataUrl(processed);
-              await CustomSpriteDB.putSheet(act.sheetKey, {
-                dataUrl: cleanDataUrl,
-                cols: processed.cols,
-                rows: processed.rows,
-                frameCount: processed.frameCount,
-                anchorX: processed.anchorX,
-                anchorY: processed.anchorY,
-              });
-
-              let finalColor = '#fde047';
-              let finalMsg = `✨ 智能處理完成：${processed.cols}×${processed.rows} 共 ${processed.frameCount} 幀（已等比防切割縮放並永久存於本機）`;
-
-              if (CloudSyncManager.autoUpload && CloudSyncManager.token) {
-                try {
-                  const p = await CloudSyncManager.uploadSheetToCloud(act.sheetKey, act.label);
-                  finalColor = '#4ade80';
-                  finalMsg = `✅ 已自動覆寫雲端 ${p} (${processed.frameCount}幀)！`;
-                } catch (err) {
-                  finalColor = '#f87171';
-                  finalMsg = `⚠ 本機已儲存，但雲端覆寫失敗：${err.message}`;
-                }
-              }
-              renderGearStudio();
-              const statusMsg = document.getElementById('cloudSyncStatusMsg');
-              if (statusMsg) {
-                statusMsg.style.color = finalColor;
-                statusMsg.textContent = finalMsg;
-              }
-            };
-            img.src = reader.result;
-          };
-          reader.readAsDataURL(file);
-        }
-      });
-      uploadLabel.appendChild(fileInput);
-
-      const btnCloudUp = document.createElement('button');
-      btnCloudUp.className = 'mini-btn';
-      btnCloudUp.style.borderColor = 'rgba(56,189,248,0.65)';
-      btnCloudUp.style.color = '#38bdf8';
-      btnCloudUp.textContent = '☁️ 雲端覆寫';
-      btnCloudUp.title = '直接將此動作目前的精靈表與幀數設定覆寫上傳至 GitHub 雲端 (snell0804/SchoolFight-TV)';
-      btnCloudUp.disabled = !effectiveSheet;
-      btnCloudUp.addEventListener('click', async () => {
-        const statusMsg = document.getElementById('cloudSyncStatusMsg');
-        btnCloudUp.disabled = true;
-        btnCloudUp.textContent = '⏳ 上傳中...';
-        try {
-          const targetKey = ownSheet ? act.sheetKey : effectiveSheetKey;
-          const path = await CloudSyncManager.uploadSheetToCloud(targetKey, act.label);
-          btnCloudUp.textContent = '✅ 已覆寫';
-          if (statusMsg) {
-            statusMsg.style.color = '#4ade80';
-            statusMsg.textContent = `✅ 已成功覆寫雲端 ${path} (${effectiveSheet.frameCount}幀)！`;
-          }
-          setTimeout(() => { btnCloudUp.textContent = '☁️ 雲端覆寫'; btnCloudUp.disabled = false; }, 2400);
-        } catch (err) {
-          btnCloudUp.textContent = '❌ 失敗';
-          if (statusMsg) {
-            statusMsg.style.color = '#f87171';
-            statusMsg.textContent = `❌ ${err.message}`;
-          }
-          const inpTok = document.getElementById('inpCloudToken');
-          if (inpTok && !CloudSyncManager.token) inpTok.focus();
-          setTimeout(() => { btnCloudUp.textContent = '☁️ 雲端覆寫'; btnCloudUp.disabled = false; }, 2400);
-        }
+      const isListening = StudioState.rebindingActionId === act.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `gp-bind-btn ${isListening ? 'listening' : ''}`;
+      btn.textContent = isListening ? '請按下新按鍵... (Esc 取消)' : `⌨ ${formatKeyCode(act.key)}`;
+      btn.title = '點擊後按下鍵盤任意按鍵即可綁定（按 Esc 取消）';
+      btn.addEventListener('click', () => {
+        StudioState.rebindingActionId = isListening ? null : act.id;
+        renderGearStudio();
       });
 
-      const btnExpPng = document.createElement('button');
-      btnExpPng.className = 'mini-btn';
-      btnExpPng.textContent = '💾 PNG';
-      btnExpPng.title = '匯出此動作的透明精靈表 PNG 檔';
-      btnExpPng.disabled = !effectiveSheet;
-      btnExpPng.addEventListener('click', () => {
-        if (!effectiveSheet) return;
-        const exp = SpriteBank.exportSheetAsGridDataUrl(effectiveSheet, 5);
-        if (exp && exp.url) triggerDownload(exp.url, `${safeBase}_${exp.cols}x${exp.rows}_${exp.frameCount}f.png`);
-      });
+      card.appendChild(meta);
+      card.appendChild(btn);
+      grid.appendChild(card);
+    }
+  }
 
-      const btnExpJson = document.createElement('button');
-      btnExpJson.className = 'mini-btn';
-      btnExpJson.textContent = '📦 JSON';
-      btnExpJson.title = '匯出完整動作檔（含精靈圖、欄列數、總幀數、FPS）';
-      btnExpJson.disabled = !effectiveSheet;
-      btnExpJson.addEventListener('click', () => {
-        if (!effectiveSheet) return;
-        const imgData = SpriteBank.exportSheetToDataUrl(effectiveSheet);
-        const payload = {
-          format: 'schoolfight_anim_v1',
-          characterId: activeChar.id,
-          actionId: act.id,
-          label: act.label,
-          cols: effectiveSheet.cols,
-          rows: effectiveSheet.rows,
-          frameCount: effectiveSheet.frameCount,
-          fps: act.fps,
-          anchorX: effectiveSheet.anchorX,
-          anchorY: effectiveSheet.anchorY,
-          imageDataUrl: imgData,
+  function animateGearStudioPreviews() {
+    // Animation & sprite-sheet previews now live in SpriteForge Studio (editor.html)
+  }
+
+  // Hot-reload local changes saved from SpriteForge Studio (editor.html) via BroadcastChannel / storage!
+  async function syncFromExternalStudio() {
+    StudioState.load();
+    const savedCustom = await CustomSpriteDB.getAllSheets();
+    for (const rec of savedCustom) {
+      if (!rec || !rec.dataUrl || !rec.sheetKey) continue;
+      if (rec.sheetKey.startsWith('turnaround:')) continue;
+      if (rec.sheetKey.startsWith('bg:') || rec.sheetKey.startsWith('item:')) continue;
+      try {
+        const img = await SpriteBank.loadImage(rec.dataUrl);
+        const cols = rec.cols || 5;
+        const rows = rec.rows || 2;
+        SpriteBank.sheets[rec.sheetKey] = {
+          img,
+          cols,
+          rows,
+          cellW: img.width / cols,
+          cellH: img.height / rows,
+          anchorX: typeof rec.anchorX === 'number' ? rec.anchorX : 128,
+          anchorY: typeof rec.anchorY === 'number' ? rec.anchorY : 228,
+          frameCount: rec.frameCount || cols * rows,
+          custom: true,
         };
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-        const blobUrl = URL.createObjectURL(blob);
-        triggerDownload(blobUrl, `${safeBase}.anim.json`);
-        setTimeout(() => URL.revokeObjectURL(blobUrl), 2500);
+        const studioAct = StudioState.getAction(rec.sheetKey);
+        if (studioAct) {
+          if (typeof rec.fps === 'number' && rec.fps > 0) studioAct.fps = rec.fps;
+          studioAct.cols = cols;
+          studioAct.rows = rows;
+          studioAct.frameCount = rec.frameCount || cols * rows;
+        }
+        if (rec.fx) {
+          SpriteBank.actionFx = SpriteBank.actionFx || {};
+          SpriteBank.actionFx[rec.sheetKey] = rec.fx;
+          if (rec.actionId) SpriteBank.actionFx[rec.actionId] = rec.fx;
+        }
+      } catch (_) {}
+    }
+    SpriteBank.tintedCache = {};
+    SpriteBank.buildPortrait();
+    renderControlsLegend();
+    renderGearStudio();
+  }
+
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const liveSyncCh = new BroadcastChannel('schoolfight_live_sync_v1');
+      liveSyncCh.addEventListener('message', () => {
+        syncFromExternalStudio().catch(() => {});
       });
-
-      opsBtns.appendChild(uploadLabel);
-      opsBtns.appendChild(btnCloudUp);
-      opsBtns.appendChild(btnExpPng);
-      opsBtns.appendChild(btnExpJson);
-
-      if (ownSheet && ownSheet.custom && !act.custom) {
-        const revBtn = document.createElement('button');
-        revBtn.className = 'mini-btn';
-        revBtn.textContent = '↺';
-        revBtn.title = '移除本機自訂圖並還原此動作內建預設精靈表';
-        revBtn.addEventListener('click', async () => {
-          const restored = await SpriteBank.reloadBuiltinSheet(act.sheetKey);
-          act.cols = restored ? restored.cols : 5;
-          act.rows = restored ? restored.rows : 2;
-          act.frameCount = restored ? restored.frameCount : 10;
-          StudioState.save();
-          renderGearStudio();
-        });
-        opsBtns.appendChild(revBtn);
-      }
-
-      if (act.custom) {
-        const delBtn = document.createElement('button');
-        delBtn.className = 'mini-btn';
-        delBtn.textContent = '🗑';
-        delBtn.title = '刪除此自訂動作';
-        delBtn.addEventListener('click', () => {
-          activeChar.actions = activeChar.actions.filter((a) => a.id !== act.id);
-          CustomSpriteDB.deleteSheet(act.sheetKey).catch(() => {});
-          StudioState.save();
-          renderGearStudio();
-        });
-        opsBtns.appendChild(delBtn);
-      }
-
-      colOps.appendChild(statusBadge);
-      colOps.appendChild(opsBtns);
-
-      card.appendChild(colAct);
-      card.appendChild(colPrev);
-      card.appendChild(colGrid);
-      card.appendChild(colFps);
-      card.appendChild(colOps);
-      container.appendChild(card);
-    });
+    } catch (_) {}
   }
-
-  function animateGearStudioPreviews(dt) {
-    const studio = document.getElementById('gearStudio');
-    if (!studio || !studio.classList.contains('open')) return;
-
-    // 1. Live Scale & Super-Armor Comparison Stage in Combat Params Inspector
-    if (studioScalePreviewState.canvas && studioScalePreviewState.charId) {
-      const sCanvas = studioScalePreviewState.canvas;
-      const sctx = sCanvas.getContext('2d');
-      sctx.clearRect(0, 0, sCanvas.width, sCanvas.height);
-
-      const ch = StudioState.getActiveChar();
-      const cp = StudioState.getCombatParams(ch.id);
-      const groundY = 152;
-      const ref1xTopY = groundY - Math.round(167 * 0.44);
-
-      // Ground floor line + 1.0x Hero Reference Height dashed line
-      sctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-      sctx.lineWidth = 1.5;
-      sctx.beginPath();
-      sctx.moveTo(10, groundY + 1);
-      sctx.lineTo(sCanvas.width - 10, groundY + 1);
-      sctx.stroke();
-
-      sctx.save();
-      sctx.setLineDash([4, 4]);
-      sctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-      sctx.beginPath();
-      sctx.moveTo(8, ref1xTopY);
-      sctx.lineTo(sCanvas.width - 8, ref1xTopY);
-      sctx.stroke();
-      sctx.fillStyle = 'rgba(125, 211, 252, 0.85)';
-      sctx.font = '700 13px monospace';
-      sctx.fillText('1.0x', 10, ref1xTopY - 4);
-      sctx.restore();
-
-      const sk = studioScalePreviewState.sheetKey;
-      const sh = sk ? SpriteBank.sheets[sk] : null;
-      if (sh) {
-        studioScalePreviewState.frame = (studioScalePreviewState.frame + dt * 10) % sh.frameCount;
-        const fIdx = Math.floor(studioScalePreviewState.frame) % sh.frameCount;
-        const visScale = 0.44 * Math.min(2.05, cp.scale);
-
-        if (cp.superArmor !== 'none') {
-          sctx.save();
-          sctx.strokeStyle = cp.superArmor === 'hits' ? 'rgba(56, 189, 248, 0.9)' : 'rgba(250, 204, 21, 0.9)';
-          sctx.lineWidth = 3;
-          sctx.beginPath();
-          sctx.ellipse(108, groundY, 34 * Math.min(1.6, cp.scale), 9 * Math.min(1.5, cp.scale), 0, 0, Math.PI * 2);
-          sctx.stroke();
-          sctx.restore();
-        }
-
-        const enemyCfg = ch.enemyKey ? ENEMY_CONFIGS[ch.enemyKey] : null;
-        const activeVar = (enemyCfg && enemyCfg.colorVariants && enemyCfg.colorVariants[StudioState.previewVariants[ch.id] || 0]) || null;
-        SpriteBank.drawFrame(sctx, sk, fIdx, 108, groundY, 1, visScale, false, activeVar);
-      }
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === STORAGE_KEY) {
+      syncFromExternalStudio().catch(() => {});
     }
-
-    // 2. Action List Row Previews
-    for (const item of studioPreviewItems) {
-      const pctx = item.canvas.getContext('2d');
-      pctx.clearRect(0, 0, 300, 264);
-      const sheet = item.sheetKey ? SpriteBank.sheets[item.sheetKey] : null;
-      if (sheet) {
-        if (item.pState.playing) {
-          item.pState.frame = (item.pState.frame + dt * item.act.fps) % sheet.frameCount;
-        }
-        const fIdx = Math.floor(item.pState.frame) % sheet.frameCount;
-        const fitScale = (sheet.cellW !== 300 || sheet.cellH !== 264)
-          ? Math.min(300 / Math.max(1, sheet.cellW), 264 / Math.max(1, sheet.cellH))
-          : 1.0;
-        const drawX = (300 - sheet.cellW * fitScale) / 2 + sheet.anchorX * fitScale;
-        const drawY = (264 - sheet.cellH * fitScale) / 2 + sheet.anchorY * fitScale;
-        SpriteBank.drawFrame(pctx, item.sheetKey, fIdx, drawX, drawY, 1, fitScale, false, item.variant || null);
-        item.badge.textContent = `F ${fIdx + 1}/${sheet.frameCount}`;
-      } else {
-        pctx.fillStyle = '#64748b';
-        pctx.font = '600 18px "Noto Sans TC", sans-serif';
-        pctx.textAlign = 'center';
-        pctx.fillText('尚未上傳精靈表', 150, 136);
-        item.badge.textContent = '0 / 0';
-      }
-    }
-  }
+  });
 
   // ==========================================================================
   // 8.5. GAMEPAD CONTROLLER MANAGER & LIVE MAPPING SETTINGS PAGE
@@ -11665,30 +10533,20 @@
       btnWrap.style.gap = '6px';
 
       const studioSlotMap = {
-        lightAttack: ['lightAttack', 'rp_lightAttack'],
-        heavyAttack: ['heavyAttack', 'rp_attack'],
-        special: ['special', 'rp_special'],
-        dash: ['dash', 'rp_dash'],
-        tornado: ['tornadoKick', 'rp_tornadoKick'],
-        jump: ['jump', 'rp_idle'],
+        lightAttack: true,
+        heavyAttack: true,
+        special: true,
+        dash: true,
+        tornado: true,
+        jump: true,
       };
       if (studioSlotMap[def.id]) {
-        const pngShortcut = document.createElement('button');
+        const pngShortcut = document.createElement('a');
+        pngShortcut.href = './editor.html';
         pngShortcut.className = 'mini-btn';
-        pngShortcut.style.borderColor = 'rgba(56,189,248,0.6)';
-        pngShortcut.style.color = '#38bdf8';
-        pngShortcut.textContent = '📤 PNG/雲端';
-        pngShortcut.title = '前往此招式的 PNG 連續動畫上傳與雲端覆寫槽位';
-        pngShortcut.addEventListener('click', () => {
-          const isRp = game.selectedHeroId === 'redpanda';
-          StudioState.activeCharId = isRp ? 'redpanda' : 'kuromi';
-          const targetSlot = studioSlotMap[def.id][isRp ? 1 : 0];
-          toggleGearStudio(true);
-          setTimeout(() => {
-            const el = document.getElementById(`slot_card_${targetSlot}`);
-            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }, 80);
-        });
+        pngShortcut.style.cssText = 'border-color:rgba(56,189,248,0.6);color:#38bdf8;text-decoration:none;';
+        pngShortcut.textContent = '🎨 編輯動畫';
+        pngShortcut.title = '前往 SpriteForge 素材與動畫編輯器調整此動作精靈表';
         btnWrap.appendChild(pngShortcut);
       }
 
@@ -11805,7 +10663,7 @@
 
   if (btnResetConfig) {
     btnResetConfig.addEventListener('click', () => {
-      StudioState.resetDefaults();
+      StudioState.resetKeybindsOnly();
       renderControlsLegend();
       renderGearStudio();
     });

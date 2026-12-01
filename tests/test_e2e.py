@@ -1,4 +1,4 @@
-"""Playwright E2E test suite for SchoolFight-TV (game + Gear Studio + asset editor + cloud loader)."""
+"""Playwright E2E test suite for SchoolFight-TV (game pure keybindings + SpriteForge Studio editor + cloud loader)."""
 import functools
 import http.server
 import io
@@ -45,8 +45,8 @@ class SchoolFightE2ETest(unittest.TestCase):
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.pw = sync_playwright().start()
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.sheet_10x4 = pathlib.Path(cls.tmp.name) / "test_10x4.png"
-        make_sprite_sheet_png(cls.sheet_10x4, cols=10, rows=4)
+        cls.sheet_5x2 = pathlib.Path(cls.tmp.name) / "test_5x2.png"
+        make_sprite_sheet_png(cls.sheet_5x2, cols=5, rows=2)
 
     @classmethod
     def tearDownClass(cls):
@@ -56,13 +56,15 @@ class SchoolFightE2ETest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def new_page(self, keep_assets=()):
-        browser = self.pw.chromium.launch(args=["--disable-dev-shm-usage", "--no-sandbox"])
-        ctx = browser.new_context(viewport={"width": 1280, "height": 900}, service_workers="block")
+        browser = self.pw.chromium.launch(
+            args=["--disable-dev-shm-usage", "--disable-gpu", "--no-sandbox"]
+        )
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900}, service_workers="block")
         page = ctx.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         tiny_buf = io.BytesIO()
-        Image.new("RGBA", (10, 4), (0, 0, 0, 0)).save(tiny_buf, format="PNG")
+        Image.new("RGBA", (50, 20), (0, 0, 0, 0)).save(tiny_buf, format="PNG")
         tiny_png = tiny_buf.getvalue()
 
         def handle_asset(route):
@@ -74,57 +76,50 @@ class SchoolFightE2ETest(unittest.TestCase):
         page.route(re.compile(r"/assets/.*\.(webp|png)(\?.*)?$"), handle_asset)
         return browser, page, errors
 
-    def test_01_game_boot_and_editor_navigation(self):
-        ctx, page, errors = self.new_page()
+    def test_01_game_boot_pure_keybinds_and_editor_navigation(self):
+        browser, page, errors = self.new_page()
         try:
             page.route("https://api.github.com/**", lambda route: route.fulfill(status=404, body="{}"))
             page.goto(f"{self.base_url}/index.html", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnGear")
             page.wait_for_selector("#btnAssetEditor")
             page.wait_for_selector("#gameCanvas")
+
+            # Verify #btnGear opens pure keyboard key-binding panel and rebinds cleanly
+            page.click("#btnGear")
+            page.wait_for_selector("#keyBindingsGrid .gp-bind-card")
+            self.assertGreaterEqual(page.locator("#keyBindingsGrid .gp-bind-card").count(), 5)
+            first_btn = page.locator("#keyBindingsGrid .gp-bind-btn").first
+            first_btn.click()
+            page.keyboard.press("KeyF")
+            self.assertIn("F", first_btn.inner_text())
+            page.click("#btnResetConfig")
+            self.assertNotIn("KeyF", first_btn.inner_text())
+
+            # Navigate to SpriteForge Studio (editor.html) and back
             with page.expect_navigation(url="**/editor.html"):
                 page.click("#btnAssetEditor")
-            page.wait_for_selector("text=SchoolFight-TV 素材編輯器")
-            self.assertIn("editor.html", page.url)
+            page.wait_for_selector("text=SpriteForge Studio")
+            page.wait_for_selector("text=角色＆素材設定")
             with page.expect_navigation(url="**/index.html"):
-                page.click("text=返回大亂鬥")
+                page.click("text=返回遊戲")
             page.wait_for_selector("#gameCanvas")
             self.assertEqual(errors, [])
         finally:
-            ctx.close()
+            browser.close()
 
-    def test_02_gear_studio_manual_10x4_upload_and_reslice(self):
-        ctx, page, errors = self.new_page()
+    def test_02_spriteforge_upload_and_roundtrip_sheet_editor(self):
+        browser, page, errors = self.new_page(keep_assets=("boy_idle_sheet.webp",))
         try:
-            page.goto(f"{self.base_url}/index.html", wait_until="networkidle")
-            page.click("#btnGear")
-            page.wait_for_selector(".slot-card")
-            row = page.locator(".slot-card").first
-            in_cols = row.locator('input[title="欄數 (Cols)"]')
-            in_rows = row.locator('input[title="列數 (Rows)"]')
+            page.route("https://api.github.com/**", lambda route: route.fulfill(status=404, body="{}"))
+            page.goto(f"{self.base_url}/editor.html", wait_until="domcontentloaded")
+            page.wait_for_selector("text=遊戲角色動畫")
 
-            # Set 10x4 BEFORE upload -> must honor manual 10x4
-            in_cols.fill("10")
-            in_cols.dispatch_event("change")
-            in_rows.fill("4")
-            in_rows.dispatch_event("change")
-            row.locator("input[type=file]").set_input_files(str(self.sheet_10x4))
-            page.wait_for_timeout(900)
-
-            self.assertEqual(in_cols.input_value(), "10")
-            self.assertEqual(in_rows.input_value(), "4")
-            self.assertIn("10×4 (40幀)", row.locator(".slot-status").inner_text())
-
-            # Edit AFTER upload (5x2 -> back to 10x4) -> must re-slice cleanly from _rawImg
-            in_cols.fill("5")
-            in_cols.dispatch_event("change")
-            in_rows.fill("2")
-            in_rows.dispatch_event("change")
-            page.wait_for_timeout(300)
-            in_cols.fill("10")
-            in_cols.dispatch_event("change")
-            in_rows.fill("4")
-            in_rows.dispatch_event("change")
-            page.wait_for_timeout(400)
+            # Select Hero 4 and upload a 5x2 sheet into first action -> normalized to 1280x512 (256x256 cell)
+            page.get_by_text("班長小強", exact=False).first.click()
+            first_upload = page.locator('label[title*="直接上傳 PNG"] input[type="file"]').first
+            first_upload.set_input_files(str(self.sheet_5x2))
+            page.wait_for_timeout(700)
 
             db_info = page.evaluate("""async () => {
                 const db = await new Promise((r, j) => {
@@ -132,73 +127,56 @@ class SchoolFightE2ETest(unittest.TestCase):
                     q.onsuccess = () => r(q.result); q.onerror = j;
                 });
                 const rec = await new Promise((r, j) => {
-                    const q = db.transaction('sheets').objectStore('sheets').get('idle');
+                    const q = db.transaction('sheets').objectStore('sheets').get('boy_idle');
                     q.onsuccess = () => r(q.result); q.onerror = j;
                 });
                 const img = new Image();
                 await new Promise(r => { img.onload = r; img.src = rec.dataUrl; });
                 return { cols: rec.cols, rows: rec.rows, fc: rec.frameCount, w: img.width, h: img.height };
             }""")
-            self.assertEqual(db_info, {"cols": 10, "rows": 4, "fc": 40, "w": 4200, "h": 1360})
+            self.assertEqual(db_info, {"cols": 5, "rows": 2, "fc": 10, "w": 1280, "h": 512})
+
+            # Round-trip into Sprite Sheet 排版 and save back
+            page.get_by_role("button", name="載入排版精修").first.click()
+            save_back = page.get_by_role("button", name="存回「待機動畫 (Idle)」")
+            save_back.wait_for(state="visible")
+            save_back.click()
+            page.wait_for_timeout(500)
             self.assertEqual(errors, [])
         finally:
-            ctx.close()
+            browser.close()
 
-    def test_03_editor_ui_validation_preview_and_tabs(self):
-        ctx, page, errors = self.new_page()
+    def test_03_editor_combat_params_condition_validation_and_tabs(self):
+        browser, page, errors = self.new_page()
         try:
-            # Intercept GitHub API calls so the test stays 100% offline & deterministic
             page.route("https://api.github.com/**", lambda route: route.fulfill(status=404, body="{}"))
-            page.goto(f"{self.base_url}/editor.html")
-            page.wait_for_selector("text=SchoolFight-TV 素材編輯器")
-            # Built-in game characters should be listed immediately (23 characters)
-            page.wait_for_selector("text=呆呆伶")
-            self.assertGreaterEqual(page.locator("aside ul li").count(), 23)
+            page.goto(f"{self.base_url}/editor.html", wait_until="domcontentloaded")
+            page.wait_for_selector("text=遊戲角色動畫")
 
-            # Open AI Modify Modal for the selected action, upload turnaround & action ref images
-            page.click("#btnOpenAiModify")
-            page.wait_for_selector("text=AI 招式動畫修改工作台")
-            modal = page.locator("div.fixed.inset-0")
-            modal.locator('input[type="file"]').nth(0).set_input_files(str(self.sheet_10x4))
-            modal.locator('input[type="file"]').nth(1).set_input_files(str(self.sheet_10x4))
-            modal.locator('button:has-text("關閉")').click()
-            page.wait_for_selector("text=AI 招式動畫修改工作台", state="hidden")
-
-            # Select Red Panda -> camelCase action rp_dashLightAttack and verify save buttons are enabled + local save works
-            page.locator("aside ul li", has_text="超級帆").click()
-            page.locator("button", has_text="閃電踢球").click()
-            self.assertFalse(page.locator("#btnSaveLocal").is_disabled())
-            self.assertFalse(page.locator("#btnSavePr").is_disabled())
-            page.locator('div.border-dashed input[type="file"]').set_input_files(str(self.sheet_10x4))
-            page.wait_for_selector("text=1000×340px")
-            page.click("#btnSaveLocal")
-            page.wait_for_selector("text=本機已存檔")
-
-            page.click('aside button[title="新增自訂角色"]')
-
-            page.locator('input[placeholder="red_panda"]').fill("my_panda")
-            page.locator('input[placeholder="uppercut"]').fill("shoryuken")
-            cond = page.locator('input[placeholder^="例如：hp"]')
+            # Condition expression validation
+            cond = page.locator('input[placeholder*="AI 條件式"]').first
             cond.fill("alert(1)")
-            page.wait_for_selector("text=Unsupported identifier")
-            self.assertTrue(page.locator('#btnSavePr').is_disabled())
-            self.assertTrue(page.locator('#btnSaveLocal').is_disabled())
-
+            page.wait_for_selector("text=語法錯誤")
             cond.fill("hp < 30 && state === 'hurt'")
-            page.wait_for_selector("text=TRUE 觸發")
-            page.locator('div.border-dashed input[type="file"]').set_input_files(str(self.sheet_10x4))
-            page.wait_for_selector("text=1000×340px")
-            self.assertFalse(page.locator('#btnSavePr').is_disabled())
-            self.assertFalse(page.locator('#btnSaveLocal').is_disabled())
+            page.wait_for_timeout(150)
+            self.assertEqual(page.locator("text=語法錯誤").count(), 0)
 
-            for tab_name in ["背景", "道具", "AI 生成", "PR 紀錄"]:
-                page.click(f'nav button:has-text("{tab_name}")')
+            # Backgrounds & Items categories + Top Studio tabs
+            page.get_by_role("button", name=re.compile("關卡背景")).click()
+            page.wait_for_selector("text=關卡全景背景管理")
+            page.get_by_role("button", name=re.compile("補給道具")).click()
+            page.wait_for_selector("text=補給道具與破壞物件管理")
+
+            for tab_name in ["Sprite Sheet 排版", "單幀精確對齊", "動畫／GIF 轉表", "AI 角色生成", "AI 補幀擴展", "雲端資料庫"]:
+                page.get_by_role("button", name=tab_name).click()
+                page.wait_for_timeout(150)
+
             self.assertEqual(errors, [])
         finally:
-            ctx.close()
+            browser.close()
 
     def test_04_cloud_manifest_loader_cache_and_condition_triggers(self):
-        ctx, page, errors = self.new_page(keep_assets=("enemy_slime_angry_sheet.webp",))
+        browser, page, errors = self.new_page(keep_assets=("enemy_slime_angry_sheet.webp",))
         try:
             manifest = {
                 "version": 1,
@@ -229,7 +207,7 @@ class SchoolFightE2ETest(unittest.TestCase):
                     body=json.dumps(manifest),
                 ),
             )
-            page.goto(f"{self.base_url}/index.html", wait_until="networkidle")
+            page.goto(f"{self.base_url}/index.html", wait_until="domcontentloaded")
             res = page.evaluate("""async () => {
                 let cached = false;
                 for (let i = 0; i < 40 && !cached; i++) {
@@ -268,7 +246,7 @@ class SchoolFightE2ETest(unittest.TestCase):
             self.assertFalse(res["wrongState"])
             self.assertEqual(errors, [])
         finally:
-            ctx.close()
+            browser.close()
 
 
 if __name__ == "__main__":
