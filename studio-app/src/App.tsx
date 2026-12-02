@@ -25,11 +25,14 @@ import {
 } from './utils/imageProcessing';
 import { githubPutFile, isEmbeddedInSchoolFightGame } from './utils/githubClient';
 import {
+  clearActionBaseAndCalibration,
+  LIVE_SYNC_CHANNEL,
   loadCloudSyncCfg,
   loadStudioStorage,
   LocalSpriteDB,
   saveCloudSyncCfg,
   saveStudioStorage,
+  STUDIO_STORAGE_KEY,
 } from './utils/schoolfightBridge';
 import { SAMPLE_PRESETS } from './utils/sampleSprites';
 import { LeftToolRail } from './components/LeftToolRail';
@@ -43,6 +46,7 @@ import { CloudRepoView } from './components/CloudRepoView';
 import { MediaImportView } from './components/MediaImportView';
 import { SchoolFightGameView } from './components/SchoolFightGameView';
 import { GameAssetStudioView } from './components/GameAssetStudioView';
+import { CharacterSizeCalibratorView } from './components/CharacterSizeCalibratorView';
 import { ExportModal } from './components/ExportModal';
 
 const INITIAL_CONFIG: SheetConfig = {
@@ -83,6 +87,7 @@ function resolveInitialMode(): WorkspaceMode {
     tab &&
     [
       'game-assets',
+      'size-calibrator',
       'sheet',
       'align',
       'media-import',
@@ -125,6 +130,10 @@ export default function App() {
   const [activeCloudTarget, setActiveCloudTarget] = useState<CloudFileTarget | null>(null);
   const [activeGameTarget, setActiveGameTarget] = useState<GameActionTarget | null>(null);
   const [aiReferencePreset, setAiReferencePreset] = useState<AiReferencePreset | null>(null);
+  const [selectedGameCharId, setSelectedGameCharId] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'kuromi';
+    return new URLSearchParams(window.location.search).get('char') || 'kuromi';
+  });
   const [gameStudioRefreshSignal, setGameStudioRefreshSignal] = useState(0);
   const [isSavingCloud, setIsSavingCloud] = useState(false);
   const [isSavingGameLocal, setIsSavingGameLocal] = useState(false);
@@ -151,6 +160,33 @@ export default function App() {
     const t = window.setTimeout(() => setToastMsg(null), 3500);
     return () => window.clearTimeout(t);
   }, [toastMsg]);
+
+  // Listen for external keybind updates from index.html (game.js)
+  useEffect(() => {
+    let ch: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        ch = new BroadcastChannel(LIVE_SYNC_CHANNEL);
+        ch.addEventListener('message', (ev) => {
+          if (ev?.data?.source === 'game') {
+            setGameStudioRefreshSignal((n) => n + 1);
+          }
+        });
+      } catch {
+        // ignore
+      }
+    }
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === STUDIO_STORAGE_KEY) {
+        setGameStudioRefreshSignal((n) => n + 1);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      if (ch) ch.close();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   // Live-update smart contour preview boxes whenever smart slice parameters change
   useEffect(() => {
@@ -707,6 +743,7 @@ export default function App() {
       );
       const pngDataUrl = canvas.toDataURL('image/png');
 
+      await clearActionBaseAndCalibration(activeGameTarget.sheetKey);
       await LocalSpriteDB.putSheet({
         sheetKey: activeGameTarget.sheetKey,
         actionId: activeGameTarget.actionId,
@@ -914,10 +951,12 @@ export default function App() {
   );
 
   const embeddedInGame = isEmbeddedInSchoolFightGame();
-  const isFullViewportMode = mode === 'schoolfight' || mode === 'game-assets';
+  const isFullViewportMode =
+    mode === 'schoolfight' || mode === 'game-assets' || mode === 'size-calibrator';
 
   const navItems: { id: WorkspaceMode; label: string }[] = [
     { id: 'game-assets', label: '角色＆素材設定' },
+    { id: 'size-calibrator', label: '角色大小穩定' },
     { id: 'sheet', label: 'Sprite Sheet 排版' },
     { id: 'align', label: '單幀精確對齊' },
     { id: 'media-import', label: '動畫／GIF 轉表' },
@@ -930,9 +969,9 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0F1115] text-[#E8ECF2] overflow-hidden">
       {/* Top Studio Bar */}
-      <header className="h-13 px-5 border-b border-[#252A35] bg-[#13161C] flex items-center justify-between gap-4 shrink-0">
+      <header className="h-13 px-3.5 border-b border-[#252A35] bg-[#13161C] flex items-center justify-between gap-3 shrink-0">
         {/* Zone 1: Brand Wordmark + Return to Game */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           {embeddedInGame && (
             <a
               href="./index.html"
@@ -955,7 +994,7 @@ export default function App() {
         </div>
 
         {/* Zone 2: Workspace Navigation Links */}
-        <nav className="flex items-center gap-3.5 overflow-x-auto">
+        <nav className="flex items-center gap-2.5 overflow-x-auto">
           {navItems.map((item) => {
             const active = mode === item.id;
             return (
@@ -992,7 +1031,7 @@ export default function App() {
 
         {/* Zone 3: Bound Game Action Quick-Save + Export */}
         <div className="flex items-center gap-2 shrink-0">
-          {activeGameTarget && mode !== 'game-assets' && (
+          {activeGameTarget && mode !== 'game-assets' && mode !== 'size-calibrator' && (
             <div className="flex items-center rounded-md border border-emerald-500/50 bg-emerald-600/20 overflow-hidden">
               <button
                 type="button"
@@ -1073,7 +1112,25 @@ export default function App() {
                   setAiReferencePreset(preset);
                   setMode('ai-generate');
                 }}
+                onOpenSizeCalibrator={(cid) => {
+                  setSelectedGameCharId(cid);
+                  setMode('size-calibrator');
+                }}
+                initialCharId={selectedGameCharId}
+                onSelectCharId={setSelectedGameCharId}
                 onNotify={showToast}
+                refreshSignal={gameStudioRefreshSignal}
+              />
+            )}
+
+            {mode === 'size-calibrator' && (
+              <CharacterSizeCalibratorView
+                initialCharId={selectedGameCharId}
+                githubToken={githubToken}
+                onChangeGithubToken={setGithubToken}
+                onSelectCharId={setSelectedGameCharId}
+                onNotify={showToast}
+                onSavedToGame={() => setGameStudioRefreshSignal((n) => n + 1)}
                 refreshSignal={gameStudioRefreshSignal}
               />
             )}

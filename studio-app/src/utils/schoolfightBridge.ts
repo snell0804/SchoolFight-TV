@@ -5,9 +5,76 @@ import type { BgRemovalMode } from '../types/sprite';
 
 export const STUDIO_STORAGE_KEY = 'schoolfight_studio_v13';
 export const CLOUD_SYNC_CFG_KEY = 'schoolfight_cloud_sync_cfg_v1';
+export const CALIBRATOR_STORAGE_KEY = 'schoolfight_size_calibrator_v1';
 export const IDB_NAME = 'SchoolFightCustomSpritesDB_v1';
 export const IDB_STORE = 'sheets';
 export const LIVE_SYNC_CHANNEL = 'schoolfight_live_sync_v1';
+
+export interface ActionCalibrationTransform {
+  scalePct: number;
+  offsetX: number;
+  offsetY: number;
+  updatedAt?: number;
+}
+
+export function isInternalSpriteRecordKey(sheetKey: string): boolean {
+  return (
+    sheetKey.startsWith('turnaround:') ||
+    sheetKey.startsWith('bg:') ||
+    sheetKey.startsWith('item:') ||
+    sheetKey.startsWith('raw_base:')
+  );
+}
+
+export function formatKeyCodeLabel(code?: string | null): string {
+  if (!code) return '未綁定';
+  if (code.startsWith('Numpad')) return 'Num' + code.slice(6);
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code === 'ShiftLeft' || code === 'ShiftRight') return 'Shift';
+  if (code === 'Space') return 'Space';
+  if (code === 'ArrowUp') return '↑';
+  if (code === 'ArrowDown') return '↓';
+  if (code === 'ArrowLeft') return '←';
+  if (code === 'ArrowRight') return '→';
+  return code;
+}
+
+export function loadCalibratorTransforms(): Record<string, ActionCalibrationTransform> {
+  try {
+    const raw = localStorage.getItem(CALIBRATOR_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, ActionCalibrationTransform>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCalibratorTransforms(map: Record<string, ActionCalibrationTransform>): void {
+  try {
+    localStorage.setItem(CALIBRATOR_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearActionBaseAndCalibration(sheetKey: string): Promise<void> {
+  await LocalSpriteDB.deleteSheet(`raw_base:${sheetKey}`);
+  const cur = loadCalibratorTransforms();
+  if (cur[sheetKey]) {
+    delete cur[sheetKey];
+    saveCalibratorTransforms(cur);
+  }
+}
+
+export const CORE_HERO_DEFAULT_KEYS: Record<string, string> = {
+  dash: 'ShiftLeft',
+  lightAttack: 'Numpad4',
+  heavyAttack: 'Numpad5',
+  special: 'Numpad0',
+  jump: 'Space',
+};
 
 export type SuperArmorMode = 'none' | 'attack' | 'hits' | 'always';
 export type KnockbackMode = 'normal' | 'resist' | 'immune';
@@ -574,7 +641,12 @@ export function loadMergedCatalog(
         trigger: (rec?.trigger || ov?.trigger || (a.trigger as ActionTriggerType) || 'on_attack'),
         condition: rec?.condition ?? ov?.condition ?? String(a.condition || ''),
         priority: Number(a.priority) || 0,
-        key: ov?.key ?? null,
+        key:
+          ov && ov.key !== undefined
+            ? ov.key
+            : cid === 'kuromi'
+              ? (CORE_HERO_DEFAULT_KEYS[aid] ?? null)
+              : null,
         builtin: true,
         fx: rec?.fx,
       };

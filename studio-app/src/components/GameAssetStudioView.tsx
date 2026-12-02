@@ -8,6 +8,7 @@ import {
   Download,
   FolderArchive,
   Image as ImageIcon,
+  Keyboard,
   KeyRound,
   Layers,
   LayoutGrid,
@@ -17,6 +18,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Ruler,
   Scissors,
   Search,
   Shield,
@@ -27,6 +29,7 @@ import {
   Trash2,
   Upload,
   Wand2,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -50,12 +53,16 @@ import {
   type ActionTriggerType,
   BASE_ENEMY_STATS,
   type CharacterRole,
+  clearActionBaseAndCalibration,
   type CombatParams,
+  CORE_HERO_DEFAULT_KEYS,
   type CustomSheetRecord,
   dataUrlToWebpDataUrl,
   exportAllGameAssetsZip,
+  formatKeyCodeLabel,
   getDefaultCombatParams,
   isCombatParamsModified,
+  isInternalSpriteRecordKey,
   type KnockbackMode,
   loadCloudSyncCfg,
   loadMergedCatalog,
@@ -64,6 +71,7 @@ import {
   normalizeImageToGameSheet,
   pushSheetAndManifestToCloud,
   resolveAssetUrl,
+  saveCalibratorTransforms,
   saveCloudSyncCfg,
   saveStudioStorage,
   type StudioActionItem,
@@ -381,6 +389,9 @@ interface GameAssetStudioViewProps {
     target: GameActionTarget
   ) => Promise<void>;
   onSendTurnaroundToAi: (preset: AiReferencePreset) => void;
+  onOpenSizeCalibrator?: (charId: string) => void;
+  initialCharId?: string;
+  onSelectCharId?: (charId: string) => void;
   onNotify: (msg: string) => void;
   refreshSignal?: number;
 }
@@ -393,6 +404,9 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
   onChangeGithubToken,
   onOpenActionInSheetEditor,
   onSendTurnaroundToAi,
+  onOpenSizeCalibrator,
+  initialCharId,
+  onSelectCharId,
   onNotify,
   refreshSignal = 0,
 }) => {
@@ -404,9 +418,10 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
 
   const [category, setCategory] = useState<CategoryTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCharId, setSelectedCharId] = useState<string>('kuromi');
+  const [selectedCharId, setSelectedCharId] = useState<string>(initialCharId || 'kuromi');
   const [variantIdxMap, setVariantIdxMap] = useState<Record<string, number>>({});
   const [expandedFxActionId, setExpandedFxActionId] = useState<string | null>(null);
+  const [rebindingTargetId, setRebindingTargetId] = useState<string | null>(null);
 
   // Upload preprocessing defaults
   const [uploadBgMode, setUploadBgMode] = useState<BgRemovalMode>('auto');
@@ -423,6 +438,7 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
   const [newActRows, setNewActRows] = useState(2);
   const [newActFps, setNewActFps] = useState(14);
   const [newActTrigger, setNewActTrigger] = useState<ActionTriggerType>('on_attack');
+  const [newActKey, setNewActKey] = useState<string | null>(null);
 
   // Add custom background / item state
   const [newBgId, setNewBgId] = useState('');
@@ -437,6 +453,12 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [zipProgress, setZipProgress] = useState<string | null>(null);
   const [cacheBust, setCacheBust] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (initialCharId && initialCharId !== selectedCharId) {
+      setSelectedCharId(initialCharId);
+    }
+  }, [initialCharId]);
 
   // Sync IndexedDB & storage on mount or external refresh
   const reloadLocalData = useCallback(async () => {
@@ -498,7 +520,7 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
     [characters]
   );
   const customOverrideCount = useMemo(() => {
-    const sheetOverrides = Object.keys(idbMap).length;
+    const sheetOverrides = Object.keys(idbMap).filter((k) => !isInternalSpriteRecordKey(k)).length;
     const paramOverrides = characters.filter((c) =>
       isCombatParamsModified(c, storage.combatParams[c.id])
     ).length;
@@ -596,6 +618,36 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
     [storage, idbMap, commitStorage]
   );
 
+  // Listen for keyboard key press when rebinding a custom/new action inside Studio
+  useEffect(() => {
+    if (!rebindingTargetId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') {
+        setRebindingTargetId(null);
+        return;
+      }
+      if (rebindingTargetId === '__new__') {
+        setNewActKey(e.code);
+        setRebindingTargetId(null);
+        return;
+      }
+      if (activeChar) {
+        const targetAct = activeChar.actions.find((a) => a.id === rebindingTargetId);
+        if (targetAct) {
+          handleUpdateActionMeta(activeChar, targetAct, { key: e.code });
+          onNotify(
+            `⌨ 已將「${activeChar.name} · ${targetAct.label}」綁定至按鍵 ${formatKeyCodeLabel(e.code)}（遊戲內按鍵設定同步生效）`
+          );
+        }
+      }
+      setRebindingTargetId(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [rebindingTargetId, activeChar, handleUpdateActionMeta, onNotify]);
+
   // Direct Upload PNG/WebP into an Action Slot
   const handleUploadActionSheet = useCallback(
     async (char: StudioCharacter, action: StudioActionItem, file: File) => {
@@ -610,6 +662,8 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
           tolerance: 44,
           padTo256: uploadPad256,
         });
+
+        await clearActionBaseAndCalibration(action.sheetKey);
 
         const rec: CustomSheetRecord = {
           sheetKey: action.sheetKey,
@@ -628,7 +682,11 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
           updatedAt: Date.now(),
         };
         await LocalSpriteDB.putSheet(rec);
-        setIdbMap((prev) => ({ ...prev, [action.sheetKey]: rec }));
+        setIdbMap((prev) => {
+          const next = { ...prev, [action.sheetKey]: rec };
+          delete next[`raw_base:${action.sheetKey}`];
+          return next;
+        });
         await handleUpdateActionMeta(char, action, {});
         setCacheBust(Date.now());
         onNotify(`已儲存「${char.name} · ${action.label}」至本機遊戲（重新整理或切回遊戲立即生效！）`);
@@ -695,6 +753,8 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
         const { canvas } = await renderExportSheetCanvas(scaledFrames, exportCfg, particleConfig);
         const dataUrl = canvas.toDataURL('image/png');
 
+        await clearActionBaseAndCalibration(action.sheetKey);
+
         const rec: CustomSheetRecord = {
           sheetKey: action.sheetKey,
           actionId: action.id,
@@ -712,7 +772,11 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
           updatedAt: Date.now(),
         };
         await LocalSpriteDB.putSheet(rec);
-        setIdbMap((prev) => ({ ...prev, [action.sheetKey]: rec }));
+        setIdbMap((prev) => {
+          const next = { ...prev, [action.sheetKey]: rec };
+          delete next[`raw_base:${action.sheetKey}`];
+          return next;
+        });
         await handleUpdateActionMeta(char, action, { cols, rows, frameCount });
         setCacheBust(Date.now());
         onNotify(
@@ -855,9 +919,11 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
   const handleRevertOrDeleteAction = useCallback(
     async (char: StudioCharacter, action: StudioActionItem) => {
       await LocalSpriteDB.deleteSheet(action.sheetKey);
+      await clearActionBaseAndCalibration(action.sheetKey);
       setIdbMap((prev) => {
         const next = { ...prev };
         delete next[action.sheetKey];
+        delete next[`raw_base:${action.sheetKey}`];
         return next;
       });
 
@@ -989,6 +1055,7 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
     ];
     commitStorage({ ...storage, extraChars: nextExtra });
     setSelectedCharId(cleanId);
+    onSelectCharId?.(cleanId);
     setCategory('all');
     setShowAddChar(false);
     setNewCharId('');
@@ -1018,6 +1085,7 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
       trigger: newActTrigger,
       condition: '',
       priority: 10,
+      key: newActKey ?? null,
       custom: true,
       builtin: false,
     };
@@ -1045,7 +1113,12 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
     );
     commitStorage({ ...storage, allOverrides: nextOverrides, extraChars: nextExtra });
     setNewActLabel('');
-    onNotify(`已為「${activeChar.name}」新增動作槽位：${label}`);
+    setNewActKey(null);
+    onNotify(
+      newAct.key
+        ? `已為「${activeChar.name}」新增動作「${label}」並綁定按鍵 ${formatKeyCodeLabel(newAct.key)}！`
+        : `已為「${activeChar.name}」新增動作槽位：${label}（可隨時綁定專屬按鍵）`
+    );
   };
 
   // Upload Character Turnaround Sheet
@@ -1106,11 +1179,7 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
     setBusyKey('sync-all-cloud');
     try {
       const customEntries = Object.values(idbMap).filter(
-        (rec) =>
-          rec &&
-          !rec.sheetKey.startsWith('turnaround:') &&
-          !rec.sheetKey.startsWith('bg:') &&
-          !rec.sheetKey.startsWith('item:')
+        (rec) => rec && !isInternalSpriteRecordKey(rec.sheetKey)
       );
       for (const rec of customEntries) {
         const targetPath = `assets/${rec.sheetKey}_sheet.webp`;
@@ -1168,11 +1237,12 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
       return;
     }
     await LocalSpriteDB.clearAll();
+    saveCalibratorTransforms({});
     setIdbMap({});
     // Preserve only user keybindings in allOverrides
     const preservedKeys: StudioStorageData['allOverrides'] = {};
     for (const [cid, list] of Object.entries(storage.allOverrides)) {
-      const keyItems = list.filter((o) => o.key);
+      const keyItems = list.filter((o) => o.key && !o.custom);
       if (keyItems.length > 0) preservedKeys[cid] = keyItems;
     }
     commitStorage({
@@ -1488,6 +1558,7 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
                       setCategory('all');
                     }
                     setSelectedCharId(ch.id);
+                    onSelectCharId?.(ch.id);
                   }}
                   className={`w-full px-2.5 py-2 rounded-md border text-left transition-colors flex items-center justify-between gap-2 ${
                     isSelected
@@ -1935,6 +2006,18 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onOpenSizeCalibrator && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSizeCalibrator(activeChar.id)}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-md bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-500/55 text-cyan-100 flex items-center gap-1.5 transition-colors"
+                      title="開啟此角色「全動作大小比對＆穩定校正台」，並排疊加基準殘影、統一身高與腳底線 Y=228"
+                    >
+                      <Ruler className="w-3.5 h-3.5 text-cyan-300" />
+                      全動作大小比對＆穩定
+                    </button>
+                  )}
+
                   <label className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#1B2230] hover:bg-[#252F42] border border-[#2E384D] text-[#E8ECF2] cursor-pointer flex items-center gap-1.5 transition-colors">
                     <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
                     上傳角色三視圖
@@ -2615,6 +2698,53 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
                                 ))}
                               </select>
 
+                              {/* Inline Key-Binding Chip for Custom Actions & Core Hero Actions */}
+                              {(Boolean(act.custom) ||
+                                !act.builtin ||
+                                activeChar.role === 'custom' ||
+                                (activeChar.id === 'kuromi' &&
+                                  Boolean(CORE_HERO_DEFAULT_KEYS[act.id]))) && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRebindingTargetId(
+                                        rebindingTargetId === act.id ? null : act.id
+                                      )
+                                    }
+                                    className={`px-2 py-1 text-[11px] font-mono-num rounded border flex items-center gap-1 transition-colors whitespace-nowrap ${
+                                      rebindingTargetId === act.id
+                                        ? 'bg-amber-500/25 border-amber-400 text-amber-200 animate-pulse'
+                                        : act.key
+                                          ? 'bg-emerald-600/15 border-emerald-500/45 text-emerald-200 hover:bg-emerald-600/25'
+                                          : 'bg-[#0C0E12] border-[#2C3444] text-[#94A0B4] hover:text-white'
+                                    }`}
+                                    title="點擊後按下鍵盤按鍵即可綁定此動作快捷鍵（與遊戲內「動作按鍵設定」雙向即時同步，按 Esc 取消）"
+                                  >
+                                    <Keyboard className="w-3 h-3" />
+                                    {rebindingTargetId === act.id
+                                      ? '請按鍵 (Esc取消)'
+                                      : `按鍵: ${formatKeyCodeLabel(act.key)}`}
+                                  </button>
+                                  {(act.custom || !act.builtin || activeChar.role === 'custom') &&
+                                    act.key && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          handleUpdateActionMeta(activeChar, act, { key: null });
+                                          if (rebindingTargetId === act.id) {
+                                            setRebindingTargetId(null);
+                                          }
+                                        }}
+                                        className="p-1 rounded bg-[#14171D] hover:bg-red-500/20 border border-[#2A3244] text-[#94A0B4] hover:text-red-300"
+                                        title="清除此自訂動作的按鍵綁定"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                </div>
+                              )}
+
                               <input
                                 type="text"
                                 value={act.condition}
@@ -2648,7 +2778,7 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
                         {/* Expandable Action FX Drawer */}
                         {isFxOpen && (
                           <div className="p-2.5 rounded bg-[#0C0E12] border border-[#283042] flex flex-wrap items-center gap-4 text-xs">
-                            <span className="text-purple-300 font-medium flex items-center gap-1">
+                            <span className="text-sky-300 font-medium flex items-center gap-1">
                               <Wand2 className="w-3.5 h-3.5" />
                               招式鏡頭與打擊特效 (Action FX)：
                             </span>
@@ -2764,6 +2894,43 @@ export const GameAssetStudioView: React.FC<GameAssetStudioViewProps> = ({
                       </option>
                     ))}
                   </select>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRebindingTargetId(
+                          rebindingTargetId === '__new__' ? null : '__new__'
+                        )
+                      }
+                      className={`px-2.5 py-1.5 text-xs font-mono-num rounded border flex items-center gap-1 transition-colors whitespace-nowrap ${
+                        rebindingTargetId === '__new__'
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200 animate-pulse'
+                          : newActKey
+                            ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-200'
+                            : 'bg-[#14171D] border-[#2C3444] text-[#B8C2D4] hover:text-white'
+                      }`}
+                      title="選填：建立新招式時順便綁定鍵盤觸發按鍵（也可建立後於遊戲內「動作按鍵設定」綁定）"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      {rebindingTargetId === '__new__'
+                        ? '請按新鍵 (Esc取消)'
+                        : newActKey
+                          ? `按鍵: ${formatKeyCodeLabel(newActKey)}`
+                          : '綁定按鍵 (選填)'}
+                    </button>
+                    {newActKey && (
+                      <button
+                        type="button"
+                        onClick={() => setNewActKey(null)}
+                        className="p-1.5 rounded bg-[#14171D] hover:bg-red-500/20 border border-[#2C3444] text-[#94A0B4] hover:text-red-300"
+                        title="清除預先綁定按鍵"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={handleAddCustomAction}

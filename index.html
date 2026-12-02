@@ -162,24 +162,33 @@
       </div>
     </section>
 
-    <!-- ⌨️ Pure Keyboard Action Key-Binding Settings Panel -->
+    <!-- ⌨️ Pure Keyboard Action Key-Binding Settings Panel (Core + Custom/New Actions) -->
     <section id="gearStudio" class="gear-studio" aria-label="鍵盤動作按鍵設定面板">
       <div class="studio-top">
         <div class="studio-title-wrap">
           <div class="studio-title-row">
             <h2>⌨️ 鍵盤動作按鍵設定</h2>
-            <span id="studioSummaryBadge" class="studio-summary-badge">全主角共用按鍵配置</span>
+            <span id="studioSummaryBadge" class="studio-summary-badge">基礎動作＋自建動作</span>
           </div>
-          <p>點擊右側按鍵按鈕後，直接按下鍵盤任意鍵即可改綁（按 Esc 取消）。角色連幀動畫、Sprite Sheet 切割排版與怪物戰鬥參數已全部整合至「🎨 素材與動畫編輯器」。</p>
+          <p>點擊任一動作右側按鍵即可按下鍵盤改綁（按 Esc 取消），包含基礎共通招式以及所有於編輯器新增的「新建動作／自建角色動作」。</p>
         </div>
         <div class="studio-actions">
-          <a href="./editor.html" class="btn gear-btn" style="text-decoration:none;display:inline-flex;align-items:center;" title="前往 SpriteForge 素材與動畫編輯器設定動畫、Sprite Sheet 與戰鬥參數">🎨 前往素材與動畫編輯器</a>
-          <button id="btnResetConfig" class="btn" title="僅將鍵盤動作按鍵恢復為預設值（不會影響已設定的動畫精靈表與角色參數）">↺ 恢復預設按鍵</button>
+          <a href="./editor.html" class="btn gear-btn" style="text-decoration:none;display:inline-flex;align-items:center;" title="前往 SpriteForge 素材與動畫編輯器新增自訂動作、調整角色大小與設定動畫">🎨 前往素材與動畫編輯器</a>
+          <button id="btnResetConfig" class="btn" title="僅將基礎動作按鍵恢復為預設值（保留自建動作與已設定的動畫參數）">↺ 恢復預設按鍵</button>
           <button id="btnCloseGear" class="btn">✕ 收合按鍵設定</button>
         </div>
       </div>
 
+      <div style="font-size:12px;font-weight:800;color:#93c5fd;margin-bottom:-4px;">🎯 基礎共通動作按鍵（全主角自動套用）</div>
       <div id="keyBindingsGrid" class="gp-bindings-grid"></div>
+
+      <div id="customKeyBindingsSection" style="display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.22);">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <span style="font-size:12px;font-weight:800;color:#fde047;">✨ 新建動作 ＆ 自建角色動作按鍵（支援任意主角／自建角色招式綁定）</span>
+          <span id="customKeybindsBadge" class="studio-summary-badge">偵測中...</span>
+        </div>
+        <div id="customKeyBindingsGrid" class="gp-bindings-grid"></div>
+      </div>
 
       <div class="gp-status-bar" style="justify-content:space-between;flex-wrap:wrap;gap:8px;">
         <span>🧭 <strong>固定方向與連招指令：</strong>移動 <code>WASD</code> / <code>方向鍵</code> · 奔跑 <code>連按兩次 ←← / →→</code> · 特殊昇龍／旋風技 <code>↑ + 重攻</code> · 衝刺招式 <code>奔跑中 + 輕攻 / 重攻</code> · 暫停 <code>P / Esc</code></span>

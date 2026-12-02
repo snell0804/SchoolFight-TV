@@ -773,7 +773,7 @@
 
     getAction(actionId) {
       for (const ch of this.characters) {
-        const found = ch.actions.find((a) => a.id === actionId);
+        const found = ch.actions.find((a) => a.id === actionId || a.sheetKey === actionId);
         if (found) return found;
       }
       return null;
@@ -930,20 +930,32 @@
 
     save() {
       try {
+        let prevParsed = {};
+        try {
+          const prevRaw = localStorage.getItem(STORAGE_KEY);
+          if (prevRaw) prevParsed = JSON.parse(prevRaw) || {};
+        } catch (_) {}
+
         const allOverrides = {};
         for (const ch of this.characters) {
-          allOverrides[ch.id] = ch.actions.map((a) => ({
-            id: a.id,
-            label: a.label,
-            fps: a.fps,
-            key: a.key,
-            cols: a.cols,
-            rows: a.rows,
-            frameCount: a.frameCount || (a.cols * a.rows),
-            custom: !!a.custom,
-            sheetKey: a.sheetKey,
-            triggerDesc: a.triggerDesc,
-          }));
+          const prevList = Array.isArray(prevParsed.allOverrides?.[ch.id]) ? prevParsed.allOverrides[ch.id] : [];
+          const prevMap = new Map(prevList.map((p) => [p.id, p]));
+          allOverrides[ch.id] = ch.actions.map((a) => {
+            const prevAct = prevMap.get(a.id) || {};
+            return {
+              ...prevAct,
+              id: a.id,
+              label: a.label,
+              fps: a.fps,
+              key: a.key ?? null,
+              cols: a.cols,
+              rows: a.rows,
+              frameCount: a.frameCount || (a.cols * a.rows),
+              custom: !!a.custom,
+              sheetKey: a.sheetKey,
+              triggerDesc: a.triggerDesc,
+            };
+          });
         }
         const savedParams = {};
         for (const ch of this.characters) {
@@ -952,6 +964,7 @@
           }
         }
         const data = {
+          ...prevParsed,
           allOverrides,
           combatParams: savedParams,
           viewMode: this.viewMode,
@@ -959,10 +972,18 @@
             id: c.id,
             name: c.name,
             role: 'custom',
+            turnaround: c.turnaround,
             actions: c.actions.map((a) => ({ ...a })),
           })),
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        if (typeof BroadcastChannel !== 'undefined') {
+          try {
+            const ch = new BroadcastChannel('schoolfight_live_sync_v1');
+            ch.postMessage({ source: 'game', type: 'keybinds-updated', at: Date.now() });
+            ch.close();
+          } catch (_) {}
+        }
       } catch (_) {}
     },
 
@@ -975,15 +996,22 @@
           const existing = ch.actions.find((a) => a.id === ov.id);
           if (existing) {
             if (typeof ov.fps === 'number') existing.fps = ov.fps;
-            if (existing.rebindable && ov.key) existing.key = ov.key;
+            if (ov.label) existing.label = ov.label;
+            if (ov.custom) {
+              existing.custom = true;
+              existing.rebindable = true;
+            }
+            if ((existing.rebindable || existing.custom) && ov.key !== undefined) {
+              existing.key = ov.key || null;
+            }
             if (ov.cols) existing.cols = ov.cols;
             if (ov.rows) existing.rows = ov.rows;
             if (ov.frameCount) existing.frameCount = ov.frameCount;
           } else if (ov.custom) {
             ch.actions.push({
               id: ov.id,
-              label: ov.label,
-              triggerDesc: ov.triggerDesc || '自訂動作',
+              label: ov.label || ov.id,
+              triggerDesc: ov.triggerDesc || '新建自訂動作（綁定按鍵即可於戰鬥中施放）',
               sheetKey: ov.sheetKey || ov.id,
               fallbackSheet: null,
               fps: ov.fps || 14,
@@ -992,7 +1020,7 @@
               frameCount: ov.frameCount || ((ov.cols || 5) * (ov.rows || 2)),
               key: ov.key || null,
               altKeys: [],
-              rebindable: ch.id === 'kuromi',
+              rebindable: true,
               custom: true,
             });
           }
@@ -1000,8 +1028,60 @@
       }
     },
 
-    load() {
+    getCustomBindableEntries() {
+      const entries = [];
+      for (const ch of this.characters) {
+        const isCustomChar = ch.role === 'custom' || (!ch.builtinEnemy && ch.role !== 'hero');
+        for (const act of ch.actions || []) {
+          if (act.custom || isCustomChar) {
+            act.custom = true;
+            act.rebindable = true;
+            entries.push({
+              charId: ch.id,
+              charName: ch.name,
+              charRole: ch.role || (isCustomChar ? 'custom' : 'monster'),
+              act,
+            });
+          }
+        }
+      }
+      return entries;
+    },
+
+    getActiveHeroCustomActions(heroId) {
+      const result = [];
+      // 1. Custom actions created directly on the currently selected hero (highest priority)
+      const heroChar = this.characters.find((c) => c.id === heroId);
+      if (heroChar && Array.isArray(heroChar.actions)) {
+        for (const act of heroChar.actions) {
+          if (act.custom) result.push(act);
+        }
+      }
+      // 2. Also include key-bound custom actions on other heroes or custom characters so any bound custom move works seamlessly!
+      for (const ch of this.characters) {
+        if (ch.id === heroId) continue;
+        const isCustomChar = ch.role === 'custom' || (!ch.builtinEnemy && ch.role !== 'hero');
+        for (const act of ch.actions || []) {
+          if ((act.custom || isCustomChar) && (act.key || (typeof GamepadManager !== 'undefined' && GamepadManager.bindings[act.id] !== undefined))) {
+            result.push(act);
+          }
+        }
+      }
+      return result;
+    },
+
+    load(resetBeforeLoad = false) {
       try {
+        if (resetBeforeLoad) {
+          this.characters = createDefaultCharacters();
+          this.combatParams = {};
+          if (this._cloudManifestOverrides) {
+            this.applyManifestMap(this._cloudManifestOverrides);
+          }
+          if (this._cloudManifestCombatParams) {
+            this.applyCombatParamsMap(this._cloudManifestCombatParams);
+          }
+        }
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) {
           this.syncAllCombatParamsToRuntime();
@@ -1013,8 +1093,28 @@
         }
         if (Array.isArray(data.extraChars)) {
           for (const ec of data.extraChars) {
-            if (!this.characters.some((c) => c.id === ec.id)) {
-              this.characters.push({ ...ec, role: ec.role || 'custom' });
+            const normalizedActions = (ec.actions || []).map((a) => ({
+              ...a,
+              sheetKey: a.sheetKey || a.id,
+              cols: a.cols || 5,
+              rows: a.rows || 2,
+              frameCount: a.frameCount || ((a.cols || 5) * (a.rows || 2)),
+              fps: a.fps || 14,
+              key: a.key || null,
+              altKeys: Array.isArray(a.altKeys) ? a.altKeys : [],
+              rebindable: true,
+              custom: true,
+            }));
+            const existingChar = this.characters.find((c) => c.id === ec.id);
+            if (existingChar) {
+              existingChar.name = ec.name || existingChar.name;
+              existingChar.actions = normalizedActions;
+            } else {
+              this.characters.push({
+                ...ec,
+                role: ec.role || 'custom',
+                actions: normalizedActions,
+              });
             }
           }
         }
@@ -1383,9 +1483,11 @@
           if (res.ok) {
             cloudManifest = await res.json();
             if (cloudManifest && cloudManifest.allOverrides) {
+              StudioState._cloudManifestOverrides = cloudManifest.allOverrides;
               StudioState.applyManifestMap(cloudManifest.allOverrides);
             }
             if (cloudManifest && cloudManifest.combatParams) {
+              StudioState._cloudManifestCombatParams = cloudManifest.combatParams;
               StudioState.applyCombatParamsMap(cloudManifest.combatParams);
             }
           }
@@ -1477,6 +1579,14 @@
       const savedCustom = await CustomSpriteDB.getAllSheets();
       for (const rec of savedCustom) {
         if (!rec || !rec.dataUrl || !rec.sheetKey) continue;
+        if (
+          rec.sheetKey.startsWith('turnaround:') ||
+          rec.sheetKey.startsWith('bg:') ||
+          rec.sheetKey.startsWith('item:') ||
+          rec.sheetKey.startsWith('raw_base:')
+        ) {
+          continue;
+        }
         try {
           const img = await this.loadImage(rec.dataUrl);
           const cols = rec.cols || 5;
@@ -1487,8 +1597,8 @@
             rows,
             cellW: img.width / cols,
             cellH: img.height / rows,
-            anchorX: typeof rec.anchorX === 'number' ? rec.anchorX : 136,
-            anchorY: typeof rec.anchorY === 'number' ? rec.anchorY : 242,
+            anchorX: typeof rec.anchorX === 'number' ? rec.anchorX : 128,
+            anchorY: typeof rec.anchorY === 'number' ? rec.anchorY : 228,
             frameCount: rec.frameCount || (cols * rows),
             custom: true,
           };
@@ -1517,6 +1627,7 @@
       this.ready = true;
       renderControlsLegend();
       renderGearStudio();
+      renderGamepadSettings();
     },
 
     loadImage(src) {
@@ -4007,25 +4118,43 @@
       this.cannonTickTimer = 0;
     }
 
-    queueBufferedInput(action) {
+    findPressedCustomAction() {
+      const heroId = (this.hero && this.hero.id) || 'kuromi';
+      const candidates = StudioState.getActiveHeroCustomActions(heroId);
+      for (const act of candidates) {
+        const kbPressed = Boolean(act.key && justPressed[act.key]);
+        const gpPressed = Boolean(typeof GamepadManager !== 'undefined' && GamepadManager.isActionJustPressed(act.id));
+        if (kbPressed || gpPressed) {
+          return act;
+        }
+      }
+      return null;
+    }
+
+    queueBufferedInput(action, customAct = null) {
       if (!action) return;
-      const prio = { light: 1, dash: 2, heavy: 3, tornado: 4, special: 5 };
+      const prio = { light: 1, dash: 2, heavy: 3, custom: 4, tornado: 4, special: 5 };
       if (!this.inputBuf || this.inputBuf.timer <= 0 || (prio[action] || 0) >= (prio[this.inputBuf.action] || 0)) {
-        this.inputBuf = { action, timer: 0.18 };
+        this.inputBuf = { action, customAct, timer: 0.18 };
       }
     }
 
     captureLiveInputs(dt) {
       if (this.inputBuf && this.inputBuf.timer > 0) {
         this.inputBuf.timer = Math.max(0, this.inputBuf.timer - dt);
-        if (this.inputBuf.timer <= 0) this.inputBuf.action = null;
+        if (this.inputBuf.timer <= 0) {
+          this.inputBuf.action = null;
+          this.inputBuf.customAct = null;
+        }
       }
       const wantSpecial = isActionJustPressed('special');
       const wantHeavy = isActionJustPressed('heavyAttack');
       const wantLight = isActionJustPressed('lightAttack');
       const wantDash = isActionJustPressed('dash');
+      const pressedCustom = this.findPressedCustomAction();
       const holdingUp = Boolean(keys.ArrowUp || keys.KeyW || ((typeof GamepadManager !== 'undefined') && GamepadManager.moveZ < -0.35));
       if (wantSpecial) this.queueBufferedInput('special');
+      else if (pressedCustom) this.queueBufferedInput('custom', pressedCustom);
       else if (wantHeavy && holdingUp) this.queueBufferedInput('tornado');
       else if (wantHeavy) this.queueBufferedInput('heavy');
       else if (wantLight) this.queueBufferedInput('light');
@@ -4034,19 +4163,27 @@
 
     consumeBufferedInput(allowed) {
       if (!this.inputBuf || this.inputBuf.timer <= 0 || !this.inputBuf.action) return null;
-      if (!allowed.includes(this.inputBuf.action)) return null;
-      const act = this.inputBuf.action;
+      const isCustomAllowed = this.inputBuf.action === 'custom' && (allowed.includes('custom') || allowed.includes('special') || allowed.includes('tornado'));
+      if (!allowed.includes(this.inputBuf.action) && !isCustomAllowed) return null;
+      const payload = { action: this.inputBuf.action, customAct: this.inputBuf.customAct };
       this.inputBuf.action = null;
+      this.inputBuf.customAct = null;
       this.inputBuf.timer = 0;
-      return act;
+      return payload;
     }
 
     tryCancelInto(allowed) {
-      const act = this.consumeBufferedInput(allowed);
-      if (!act) return false;
+      const buf = this.consumeBufferedInput(allowed);
+      if (!buf) return false;
+      const act = buf.action;
       if (act === 'special' && this.energy >= 40) {
         this.jumpY = 0;
         this.startSpecial();
+        return true;
+      }
+      if (act === 'custom' && buf.customAct) {
+        this.jumpY = 0;
+        this.startCustomAction(buf.customAct);
         return true;
       }
       if (act === 'tornado') {
@@ -4251,9 +4388,24 @@
       this.activeCustomAction = act;
       this.stateTime = 0;
       this.frame = 0;
+      this.hitConfirmed = false;
       this.hitIds.clear();
+      this.x += this.facing * 14;
       sfx.playSwing(2);
-      if (act) triggerActionFx(this, act.sheetKey || act.id, {});
+      if (act) {
+        triggerActionFx(this, act.sheetKey || act.id, {
+          x: this.x - this.facing * 16,
+          y: this.z - 192,
+          text: `${act.label}!!`,
+          subText: 'CUSTOM SKILL!',
+          style: 'shout',
+          fillA: '#fde047',
+          fillB: '#6366f1',
+          rx: 96,
+          ry: 42,
+          dur: 0.62,
+        });
+      }
     }
 
     startSpecial() {
@@ -4384,14 +4536,8 @@
         this.isRunning = true;
       }
 
-      // Check custom user-added actions
-      let triggeredCustom = null;
-      for (const act of StudioState.getHero().actions) {
-        if (act.custom && act.key && justPressed[act.key] && SpriteBank.sheets[act.sheetKey]) {
-          triggeredCustom = act;
-          break;
-        }
-      }
+      // Check custom / newly created user actions across active hero & custom characters!
+      const triggeredCustom = this.findPressedCustomAction();
 
       // Vertical Jump Physics (skip gravity override during tornadoKick & Red Panda Shoryuken rising flight curves)
       const inShoryukenArc = this.state === 'heavy' && this.hero.id === 'redpanda';
@@ -4759,16 +4905,21 @@
     updateCustomAction(dt) {
       this.stateTime += dt;
       const act = this.activeCustomAction;
-      const sheet = act && SpriteBank.sheets[act.sheetKey];
+      const sheet = act && (SpriteBank.sheets[act.sheetKey] || SpriteBank.sheets[this.resolveSheet('attack')]);
       if (!act || !sheet) {
         this.state = 'idle';
+        this.activeCustomAction = null;
         return;
       }
       const fps = act.fps || 14;
       const totalDur = sheet.frameCount / fps;
+      const progress = this.stateTime / Math.max(0.05, totalDur);
       this.frame = Math.min(sheet.frameCount - 1, Math.floor(this.stateTime * fps));
-      if (this.frame >= Math.floor(sheet.frameCount * 0.35) && this.frame <= Math.floor(sheet.frameCount * 0.65)) {
-        this.performMeleeHitbox(155, 28, true, 240);
+      if (progress >= 0.25 && progress <= 0.68) {
+        this.performMeleeHitbox(165, 30, true, 240);
+      }
+      if ((this.hitConfirmed && progress >= 0.58) || progress >= 0.76) {
+        if (this.tryCancelInto(['special', 'tornado', 'dash', 'light', 'heavy'])) return;
       }
       if (this.stateTime >= totalDur) {
         this.state = 'idle';
@@ -5409,7 +5560,9 @@
       } else if (this.state === 'tornadoKick') {
         sheetKey = this.resolveSheet('tornadoKick');
       } else if (this.state === 'custom' && this.activeCustomAction) {
-        sheetKey = this.activeCustomAction.sheetKey;
+        sheetKey = SpriteBank.sheets[this.activeCustomAction.sheetKey]
+          ? this.activeCustomAction.sheetKey
+          : this.resolveSheet('attack');
       } else if (this.state === 'jump') {
         if (this.hero.id === 'kuromi' && SpriteBank.sheets.jump) {
           sheetKey = 'jump';
@@ -9651,7 +9804,12 @@
     const hk = formatKeyCode(StudioState.getAction('heavyAttack')?.key);
     const sk = formatKeyCode(StudioState.getAction('special')?.key);
     const dk = formatKeyCode(StudioState.getAction('dash')?.key);
-    const jk = formatKeyCode(StudioState.getAction('jump')?.key);
+
+    const activeHeroId = (typeof game !== 'undefined' && game && game.selectedHeroId) || 'kuromi';
+    const customBoundHtml = StudioState.getActiveHeroCustomActions(activeHeroId)
+      .filter((a) => a.key)
+      .map((a) => `<span class="key-item special"><kbd>${formatKeyCode(a.key)}</kbd> ${a.label}</span>`)
+      .join('');
 
     el.innerHTML = `
       <span class="key-item"><kbd>WASD</kbd> 走路</span>
@@ -9662,6 +9820,7 @@
       <span class="key-item"><kbd>${hk}</kbd> 重攻(杖)</span>
       <span class="key-item special"><kbd>跑步+${lk}</kbd> 浪子踢球</span>
       <span class="key-item special"><kbd>${sk}</kbd> 必殺技</span>
+      ${customBoundHtml}
     `;
 
     // Sync virtual pad button captions
@@ -9923,24 +10082,39 @@
 
   function renderGearStudio() {
     const grid = document.getElementById('keyBindingsGrid');
+    const customGrid = document.getElementById('customKeyBindingsGrid');
     if (!grid) return;
     grid.innerHTML = '';
 
     const hero = StudioState.getHero();
-    const rebindableActions = (hero ? hero.actions : []).filter((a) => a.rebindable);
+    const coreActions = (hero ? hero.actions : []).filter((a) => a.rebindable && !a.custom);
+    const customEntries = StudioState.getCustomBindableEntries();
+    const boundCustomCount = customEntries.filter((e) => !!e.act.key).length;
 
     const summaryBadge = document.getElementById('studioSummaryBadge');
     if (summaryBadge) {
-      summaryBadge.textContent = `共 ${rebindableActions.length} 組動作按鍵 · 全主角自動套用`;
+      summaryBadge.textContent =
+        customEntries.length > 0
+          ? `基礎 ${coreActions.length} 組 ＋ 自建 ${customEntries.length} 組（已綁定 ${boundCustomCount} 組）`
+          : `基礎 ${coreActions.length} 組 · 支援新建／自建動作按鍵`;
     }
 
-    for (const act of rebindableActions) {
+    const customBadge = document.getElementById('customKeybindsBadge');
+    if (customBadge) {
+      customBadge.textContent =
+        customEntries.length > 0
+          ? `共 ${customEntries.length} 組 · 已綁定 ${boundCustomCount} 組`
+          : '目前尚無新建或自建角色動作';
+    }
+
+    // 1. Core shared actions
+    for (const act of coreActions) {
       const card = document.createElement('div');
       card.className = 'gp-bind-card';
 
       const metaInfo = KEYBIND_ACTION_META[act.id] || {
         title: `⚡ ${act.label}`,
-        desc: act.triggerDesc || '自訂動作按鍵',
+        desc: act.triggerDesc || '基礎動作按鍵',
       };
 
       const altText =
@@ -9967,6 +10141,88 @@
       card.appendChild(btn);
       grid.appendChild(card);
     }
+
+    // 2. Newly created actions & custom character actions
+    if (!customGrid) return;
+    customGrid.innerHTML = '';
+
+    if (customEntries.length === 0) {
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'gp-bind-card';
+      emptyCard.style.cssText =
+        'grid-column: 1 / -1; border-style: dashed; border-color: rgba(250, 204, 21, 0.35); background: rgba(15, 23, 42, 0.55);';
+      emptyCard.innerHTML = `
+        <div class="gp-bind-meta">
+          <span class="gp-bind-title" style="color:#fde047;">✨ 尚未建立自訂招式或自建角色動作</span>
+          <span class="gp-bind-desc">前往「🎨 素材與動畫編輯器」為任一主角點擊「＋ 新增自訂動作」或建立新角色，儲存後會自動同步顯示於此處與手把設定，供您自由綁定專屬招式按鍵！</span>
+        </div>
+        <a href="./editor.html" class="btn gear-btn" style="text-decoration:none;white-space:nowrap;">🎨 前往新增自訂動作</a>
+      `;
+      customGrid.appendChild(emptyCard);
+      return;
+    }
+
+    for (const entry of customEntries) {
+      const { act, charName, charRole } = entry;
+      const card = document.createElement('div');
+      card.className = 'gp-bind-card';
+      card.setAttribute('data-custom-action-id', act.id);
+
+      const hasSheet = Boolean(SpriteBank.sheets[act.sheetKey]);
+      const roleTag = charRole === 'custom' ? '自建角色' : '新建招式';
+      const sheetStatus = hasSheet ? '✅ 已載入專屬動畫' : '🔸 預設攻擊預演';
+
+      const meta = document.createElement('div');
+      meta.className = 'gp-bind-meta';
+      const titleEl = document.createElement('span');
+      titleEl.className = 'gp-bind-title';
+      titleEl.textContent = `✨ 【${charName}】${act.label}`;
+      const descEl = document.createElement('span');
+      descEl.className = 'gp-bind-desc';
+      descEl.textContent = `${roleTag} · ${sheetStatus} · ${act.cols || 5}×${act.rows || 2} (${act.frameCount || 10}幀 · ${act.fps || 14} FPS)`;
+      meta.appendChild(titleEl);
+      meta.appendChild(descEl);
+
+      const btnWrap = document.createElement('div');
+      btnWrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
+
+      if (act.key) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'mini-btn';
+        clearBtn.style.cssText = 'border-color:rgba(248,113,113,0.5);color:#fca5a5;';
+        clearBtn.textContent = '✖ 清除';
+        clearBtn.title = '解除此自訂動作的鍵盤按鍵綁定';
+        clearBtn.addEventListener('click', () => {
+          act.key = null;
+          if (StudioState.rebindingActionId === act.id) StudioState.rebindingActionId = null;
+          StudioState.save();
+          renderControlsLegend();
+          renderGearStudio();
+        });
+        btnWrap.appendChild(clearBtn);
+      }
+
+      const isListening = StudioState.rebindingActionId === act.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `gp-bind-btn ${isListening ? 'listening' : ''}`;
+      btn.textContent = isListening
+        ? '請按下新按鍵... (Esc 取消)'
+        : act.key
+          ? `⌨ ${formatKeyCode(act.key)}`
+          : '⌨ 點擊綁定按鍵';
+      btn.title = '點擊後按下鍵盤任意按鍵即可綁定此自訂招式（按 Esc 取消）';
+      btn.addEventListener('click', () => {
+        StudioState.rebindingActionId = isListening ? null : act.id;
+        renderGearStudio();
+      });
+      btnWrap.appendChild(btn);
+
+      card.appendChild(meta);
+      card.appendChild(btnWrap);
+      customGrid.appendChild(card);
+    }
   }
 
   function animateGearStudioPreviews() {
@@ -9975,12 +10231,18 @@
 
   // Hot-reload local changes saved from SpriteForge Studio (editor.html) via BroadcastChannel / storage!
   async function syncFromExternalStudio() {
-    StudioState.load();
+    StudioState.load(true);
     const savedCustom = await CustomSpriteDB.getAllSheets();
     for (const rec of savedCustom) {
       if (!rec || !rec.dataUrl || !rec.sheetKey) continue;
-      if (rec.sheetKey.startsWith('turnaround:')) continue;
-      if (rec.sheetKey.startsWith('bg:') || rec.sheetKey.startsWith('item:')) continue;
+      if (
+        rec.sheetKey.startsWith('turnaround:') ||
+        rec.sheetKey.startsWith('bg:') ||
+        rec.sheetKey.startsWith('item:') ||
+        rec.sheetKey.startsWith('raw_base:')
+      ) {
+        continue;
+      }
       try {
         const img = await SpriteBank.loadImage(rec.dataUrl);
         const cols = rec.cols || 5;
@@ -10014,12 +10276,14 @@
     SpriteBank.buildPortrait();
     renderControlsLegend();
     renderGearStudio();
+    renderGamepadSettings();
   }
 
   if (typeof BroadcastChannel !== 'undefined') {
     try {
       const liveSyncCh = new BroadcastChannel('schoolfight_live_sync_v1');
-      liveSyncCh.addEventListener('message', () => {
+      liveSyncCh.addEventListener('message', (ev) => {
+        if (ev && ev.data && ev.data.source === 'game') return;
         syncFromExternalStudio().catch(() => {});
       });
     } catch (_) {}
@@ -10374,11 +10638,18 @@
         }
       }
 
-      // 3. Action Edge Triggers (Up + Heavy Attack triggers 龍捲旋風腳 automatically via moveZ < -0.35!)
+      // 3. Action Edge Triggers (Core + Newly Created / Custom Character Actions!)
       const actionIds = ['lightAttack', 'heavyAttack', 'special', 'jump', 'dash', 'pause'];
       for (const id of actionIds) {
         if (isEdge(this.bindings[id])) {
           this.actionJustPressed[id] = true;
+          sfx.init();
+        }
+      }
+      for (const entry of StudioState.getCustomBindableEntries()) {
+        const cid = entry.act.id;
+        if (this.bindings[cid] !== undefined && this.bindings[cid] !== null && isEdge(this.bindings[cid])) {
+          this.actionJustPressed[cid] = true;
           sfx.init();
         }
       }
@@ -10559,6 +10830,63 @@
       btn.title = '點擊後按下手把任意按鍵即可改綁（按 ESC 取消）';
       btn.addEventListener('click', () => {
         GamepadManager.rebindingId = isListening ? null : def.id;
+        renderGamepadSettings();
+      });
+      btnWrap.appendChild(btn);
+
+      card.appendChild(meta);
+      card.appendChild(btnWrap);
+      grid.appendChild(card);
+    }
+
+    // Also render newly created & custom character actions for Gamepad binding!
+    const customEntries = StudioState.getCustomBindableEntries();
+    for (const entry of customEntries) {
+      const { act, charName } = entry;
+      const card = document.createElement('div');
+      card.className = 'gp-bind-card';
+      card.setAttribute('data-gp-action-card', act.id);
+
+      const meta = document.createElement('div');
+      meta.className = 'gp-bind-meta';
+      const titleEl = document.createElement('span');
+      titleEl.className = 'gp-bind-title';
+      titleEl.textContent = `✨ 【${charName}】${act.label}`;
+      const descEl = document.createElement('span');
+      descEl.className = 'gp-bind-desc';
+      descEl.textContent = `自建／新建動作手把綁定 · ${act.cols || 5}×${act.rows || 2} (${act.fps || 14} FPS)`;
+      meta.appendChild(titleEl);
+      meta.appendChild(descEl);
+
+      const btnWrap = document.createElement('div');
+      btnWrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
+
+      const boundIdx = GamepadManager.bindings[act.id];
+      if (boundIdx !== undefined && boundIdx !== null) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'mini-btn';
+        clearBtn.style.cssText = 'border-color:rgba(248,113,113,0.5);color:#fca5a5;';
+        clearBtn.textContent = '✖';
+        clearBtn.title = '清除手把按鍵綁定';
+        clearBtn.addEventListener('click', () => {
+          delete GamepadManager.bindings[act.id];
+          if (GamepadManager.rebindingId === act.id) GamepadManager.rebindingId = null;
+          GamepadManager.save();
+          renderGamepadSettings();
+          renderControlsLegend();
+        });
+        btnWrap.appendChild(clearBtn);
+      }
+
+      const isListening = GamepadManager.rebindingId === act.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `gp-bind-btn ${isListening ? 'listening' : ''}`;
+      btn.textContent = isListening ? '請按下手把按鍵...' : formatGamepadButton(boundIdx);
+      btn.title = '點擊後按下手把任意按鍵即可綁定此自建動作（按 ESC 取消）';
+      btn.addEventListener('click', () => {
+        GamepadManager.rebindingId = isListening ? null : act.id;
         renderGamepadSettings();
       });
       btnWrap.appendChild(btn);

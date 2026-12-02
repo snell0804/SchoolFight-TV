@@ -1,5 +1,6 @@
 export type WorkspaceMode =
   | 'game-assets'
+  | 'size-calibrator'
   | 'sheet'
   | 'align'
   | 'media-import'

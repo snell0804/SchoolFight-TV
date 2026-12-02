@@ -3,7 +3,7 @@
  * - HTML / CSS / JS / cloud_manifest.json: Network-First (always pulls latest online update immediately)
  * - Sprite Assets (assets/*.webp, *.png): Stale-While-Revalidate (instant TV boot + automatic background update)
  */
-const CACHE_NAME = 'schoolfight-pwa-v4';
+const CACHE_NAME = 'schoolfight-pwa-v5';
 const CORE_SHELL = [
   './',
   './index.html',
